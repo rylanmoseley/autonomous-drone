@@ -366,7 +366,7 @@ VisionPacket SimVisionHarness::generateVisionPacket(
                 if (matched->is_3d) {
                     gm.hypotheses[0].orientation_cam = vision::eulerToQuaternion(
                         matched->roll_rad, matched->pitch_rad, matched->yaw_rad);
-                } else {
+                } else if (std::abs(goal.yaw) > 1e-4) {
                     double rel_yaw = goal.yaw - true_p.yaw;
                     while (rel_yaw > M_PI) rel_yaw -= 2.0 * M_PI;
                     while (rel_yaw < -M_PI) rel_yaw += 2.0 * M_PI;
@@ -376,6 +376,9 @@ VisionPacket SimVisionHarness::generateVisionPacket(
                         0.0f,
                         static_cast<float>(std::sin(rel_yaw * 0.5))
                     };
+                } else {
+                    // Planar arena gates with zero tilt: emit identity orientation (matching production vision_node)
+                    gm.hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
                 }
                 gm.hypotheses[0].confidence = static_cast<float>(matched->confidence);
             } else {
@@ -499,15 +502,19 @@ VisionPacket SimVisionHarness::generateVisionPacket(
                 static_cast<float>(vert_down),
                 static_cast<float>(fwd)
             };
-            double rel_yaw = goal.yaw - true_p.yaw;
-            while (rel_yaw > M_PI) rel_yaw -= 2.0 * M_PI;
-            while (rel_yaw < -M_PI) rel_yaw += 2.0 * M_PI;
-            gm.hypotheses[0].orientation_cam = {
-                static_cast<float>(std::cos(rel_yaw * 0.5)),
-                0.0f,
-                0.0f,
-                static_cast<float>(std::sin(rel_yaw * 0.5))
-            };
+            if (std::abs(goal.yaw) > 1e-4) {
+                double rel_yaw = goal.yaw - true_p.yaw;
+                while (rel_yaw > M_PI) rel_yaw -= 2.0 * M_PI;
+                while (rel_yaw < -M_PI) rel_yaw += 2.0 * M_PI;
+                gm.hypotheses[0].orientation_cam = {
+                    static_cast<float>(std::cos(rel_yaw * 0.5)),
+                    0.0f,
+                    0.0f,
+                    static_cast<float>(std::sin(rel_yaw * 0.5))
+                };
+            } else {
+                gm.hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
+            }
             gm.hypotheses[0].confidence = 1.0f;
         }
     }

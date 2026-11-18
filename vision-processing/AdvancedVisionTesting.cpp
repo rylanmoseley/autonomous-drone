@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
                     empty_pkt.num_goals_reported = 0;
                     empty_pkt.num_tags_detected = 0;
                     sendto(udp_sock, &empty_pkt, sizeof(empty_pkt), 0, (struct sockaddr*)&target_addr, sizeof(target_addr));
+                    sendto(udp_sock, &empty_pkt, sizeof(empty_pkt), 0, (struct sockaddr*)&feedback_addr, sizeof(feedback_addr));
                     last_heartbeat = now;
                 }
                 continue;

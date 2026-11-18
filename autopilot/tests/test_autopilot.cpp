@@ -882,6 +882,36 @@ TEST(AutopilotTest, PerceptionAttitudeCompounding) {
     EXPECT_NEAR(norm, 1.0f, 1e-4);
 }
 
+// 18b. Verify Identity Vision Orientation Preserves Orthogonal World Prior
+// When vision reports identity orientation (planar gate detection without 3D solvePnP),
+// PerceptionCoordinator must NOT compound with drone heading. The gate's world orientation
+// must remain orthogonal to the arena coordinates (Quatf{1, 0, 0, 0}, yaw = 0.0),
+// preventing oblique approach angles.
+TEST(AutopilotTest, PerceptionIdentityOrientationPreservesOrthogonalWorldPrior) {
+    PerceptionCoordinator coord;
+
+    VisionPacket pkt{};
+    pkt.msg_type = MSG_TYPE_VISION;
+    pkt.num_goals_reported = 1;
+    pkt.goals[0].shape_type = SHAPE_CIRCLE;
+    pkt.goals[0].is_detected = 1;
+    pkt.goals[0].num_hypotheses = 1;
+    pkt.goals[0].hypotheses[0].position_cam = {0.0f, 0.0f, 2.0f}; // 2m in front
+    pkt.goals[0].hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f}; // identity
+
+    // Drone pose: rotated diagonally at yaw = -27.5 deg (-0.48 rad)
+    Pose cur{0.0, 0.0, 1.0, 0, 0, -0.48, 0, 1.0};
+    VisionPacket transformed = coord.transformVisionGoals(pkt, cur);
+
+    EXPECT_EQ(transformed.goals[0].is_detected, 1);
+    Quatf q = transformed.goals[0].hypotheses[0].orientation_cam;
+    // Orientation must remain orthogonal (identity), NOT rotated to -27.5 deg
+    EXPECT_NEAR(q.w, 1.0f, 1e-4);
+    EXPECT_NEAR(q.x, 0.0f, 1e-4);
+    EXPECT_NEAR(q.y, 0.0f, 1e-4);
+    EXPECT_NEAR(q.z, 0.0f, 1e-4);
+}
+
 // 19. Verify Side-by-Side 3-Gate Mission (Circle -> Triangle -> Square)
 // When Gate 2 times out and is re-detected from behind with inverted visual yaw,
 // the corridor must NOT flip, Gate 2 must be traversed exactly once in the correct orientation,
@@ -1014,6 +1044,189 @@ TEST(AutopilotTest, SideBySideTimeoutReobservationSinglePassCleanTraversal) {
     }
 
     // Mission sequence fully completed!
+    EXPECT_EQ(node.current_seq_index, 3u);
+    EXPECT_GT(current.x, 3.0); // Exited Gate 3 on +X side
+}
+
+// 20. Verify Oblique Drone Headings with Planar Vision Packets Maintain Orthogonal Approach Corridors
+// When a drone approaches gates while rotated at non-zero headings (e.g. -27.5 deg towards Gate 1,
+// +120 deg turning towards Gate 2), vision delivers packets with identity orientation.
+// The autopilot must route through handleVisionPacket, maintain orthogonal corridor normals (+-1, 0, 0),
+// and place entrance/exit standoffs without angular skew.
+TEST(AutopilotTest, ObliqueDroneHeadingWithPlanarVisionMaintainsOrthogonalCorridor) {
+    AutopilotNode node;
+
+    UICommandPacket cmd_pkt = {};
+    cmd_pkt.msg_type = MSG_TYPE_UI_CMD;
+    cmd_pkt.command = UI_CMD_START_MISSION;
+    cmd_pkt.sequence_length = 3;
+    cmd_pkt.goal_sequence[0] = SHAPE_CIRCLE;
+    cmd_pkt.goal_sequence[1] = SHAPE_TRIANGLE;
+    cmd_pkt.goal_sequence[2] = SHAPE_SQUARE;
+    cmd_pkt.end_action = MISSION_END_LAND;
+    node.handleCommand(cmd_pkt);
+
+    // Drone begins at (0.0, 0.0, 1.0) with yaw = -0.48 rad (-27.5 deg) looking towards Gate 1 at (2.5, -1.3, 1.0)
+    Pose current = {0.0, 0.0, 1.0, 0.0, 0.0, -0.48, 0.0, 1.0};
+    double dt = 0.05;
+
+    // Helper lambda to construct a VisionPacket in camera frame from world gate coordinates
+    auto makeVisionPacket = [](const Pose& drone, const std::vector<std::pair<uint8_t, Pose>>& gates) {
+        VisionPacket pkt = {};
+        pkt.msg_type = MSG_TYPE_VISION;
+        pkt.num_goals_reported = static_cast<uint8_t>(gates.size());
+
+        double cy = std::cos(drone.yaw), sy = std::sin(drone.yaw);
+        // Camera mount offset: 0.18m forward
+        double cam_x = drone.x + cy * 0.18;
+        double cam_y = drone.y + sy * 0.18;
+        double cam_z = drone.z + 0.04;
+
+        for (size_t i = 0; i < gates.size(); ++i) {
+            pkt.goals[i].shape_type = gates[i].first;
+            pkt.goals[i].is_detected = 1;
+            pkt.goals[i].num_hypotheses = 1;
+
+            double dx = gates[i].second.x - cam_x;
+            double dy = gates[i].second.y - cam_y;
+            double dz = gates[i].second.z - cam_z;
+
+            // Project to camera frame (forward = +Z_cam, right = +X_cam, down = +Y_cam)
+            double fwd = dx * cy + dy * sy;
+            double right = dx * sy - dy * cy;
+            double down = -dz;
+
+            pkt.goals[i].hypotheses[0].position_cam = {
+                static_cast<float>(right),
+                static_cast<float>(down),
+                static_cast<float>(fwd)
+            };
+            // Planar gate detection has identity orientation in camera frame
+            pkt.goals[i].hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
+            pkt.goals[i].hypotheses[0].confidence = 0.98f;
+        }
+        return pkt;
+    };
+
+    std::vector<std::pair<uint8_t, Pose>> world_gates = {
+        {SHAPE_CIRCLE,   {2.5, -1.3, 1.0, 0, 0, 0.0, 0, 1.0}},
+        {SHAPE_TRIANGLE, {2.5,  0.0, 1.0, 0, 0, 0.0, 0, 1.0}},
+        {SHAPE_SQUARE,   {2.5,  1.3, 1.0, 0, 0, 0.0, 0, 1.0}}
+    };
+
+    double t = 1.0;
+    // Tick once to initialize node telemetry at takeoff position
+    node.tick(current, dt);
+
+    // Deliver first vision packet through handleVisionPacket
+    node.handleVisionPacket(makeVisionPacket(current, world_gates), t);
+
+    // Transition TAKEOFF -> PATH_FOLLOWING
+    node.tick(current, dt);
+
+    EXPECT_EQ(node.current_seq_index, 0u);
+    // Gate 1 approach corridor MUST be strictly along +X (dx = 1.0, dy = 0.0) despite drone facing -27.5 deg
+    EXPECT_NEAR(node.approach_dx, 1.0, 0.02);
+    EXPECT_NEAR(node.approach_dy, 0.0, 0.02);
+
+    // Tracked goal yaw must remain 0.0, NOT pulled to -27.5 deg
+    TrackedGoal g1;
+    EXPECT_TRUE(node.getEstimator().getLastKnownEstimate(SHAPE_CIRCLE, g1));
+    EXPECT_NEAR(g1.pose.yaw, 0.0, 0.02);
+    EXPECT_NEAR(g1.pose.x, 2.5, 0.05);
+    EXPECT_NEAR(g1.pose.y, -1.3, 0.05);
+
+    // Standoff point must be at x = 1.75, y = -1.3
+    EXPECT_NEAR(node.active_orthogonal_path_.entry_point.x, 1.75, 0.05);
+    EXPECT_NEAR(node.active_orthogonal_path_.entry_point.y, -1.3, 0.05);
+
+    // Fly through Gate 1 along the orthogonal corridor
+    int ticks = 0;
+    while (node.current_seq_index == 0 && ticks < 200) {
+        t += dt;
+        node.handleVisionPacket(makeVisionPacket(current, world_gates), t);
+        FlightCommand cmd = node.tick(current, dt);
+        if (cmd.enable) {
+            current.x = cmd.target_x;
+            current.y = cmd.target_y;
+            current.z = cmd.target_z;
+            current.yaw = cmd.target_yaw;
+        }
+        ticks++;
+    }
+
+    EXPECT_EQ(node.current_seq_index, 1u);
+    EXPECT_GT(current.x, 3.0); // Exited Gate 1 on +X side
+
+    // Now turning towards Gate 2 (Triangle) from (3.25, -1.3). Drone turns towards +120 deg
+    current.yaw = 2.094; // +120 deg (facing Gate 2 at (2.5, 0.0))
+    node.updateTelemetry(current);
+    t += dt;
+    node.handleVisionPacket(makeVisionPacket(current, world_gates), t);
+
+    FlightCommand cmd2 = node.tick(current, dt);
+    EXPECT_TRUE(cmd2.enable);
+
+    // Gate 2 approach corridor MUST be strictly along -X (dx = -1.0, dy = 0.0)
+    EXPECT_NEAR(node.approach_dx, -1.0, 0.02);
+    EXPECT_NEAR(node.approach_dy, 0.0, 0.02);
+
+    // Gate 2 tracked yaw must remain 0.0 despite drone facing +120 deg
+    TrackedGoal g2;
+    EXPECT_TRUE(node.getEstimator().getLastKnownEstimate(SHAPE_TRIANGLE, g2));
+    EXPECT_NEAR(g2.pose.yaw, 0.0, 0.02);
+
+    // Gate 2 entrance standoff must be behind the gate at x = 3.25, y = 0.0
+    EXPECT_NEAR(node.active_orthogonal_path_.entry_point.x, 3.25, 0.05);
+    EXPECT_NEAR(node.active_orthogonal_path_.entry_point.y, 0.0, 0.05);
+
+    // Fly through Gate 2 in reverse (-X)
+    ticks = 0;
+    while (node.current_seq_index == 1 && ticks < 250) {
+        t += dt;
+        node.handleVisionPacket(makeVisionPacket(current, world_gates), t);
+        FlightCommand cmd = node.tick(current, dt);
+        if (cmd.enable) {
+            current.x = cmd.target_x;
+            current.y = cmd.target_y;
+            current.z = cmd.target_z;
+            current.yaw = cmd.target_yaw;
+        }
+        ticks++;
+    }
+
+    EXPECT_EQ(node.current_seq_index, 2u);
+    EXPECT_LT(current.x, 2.0); // Exited Gate 2 on -X side
+
+    // Now targeting Gate 3 (Square). Drone is at (1.75, 0.0) facing +X
+    current.yaw = 0.0;
+    node.updateTelemetry(current);
+    t += dt;
+    node.handleVisionPacket(makeVisionPacket(current, world_gates), t);
+    FlightCommand cmd3 = node.tick(current, dt);
+    EXPECT_TRUE(cmd3.enable);
+
+    // Gate 3 approach corridor MUST be along +X (dx = 1.0, dy = 0.0)
+    EXPECT_NEAR(node.approach_dx, 1.0, 0.02);
+    EXPECT_NEAR(node.approach_dy, 0.0, 0.02);
+    EXPECT_NEAR(node.active_orthogonal_path_.entry_point.x, 1.75, 0.05);
+    EXPECT_NEAR(node.active_orthogonal_path_.entry_point.y, 1.3, 0.05);
+
+    // Fly through Gate 3 forward (+X)
+    ticks = 0;
+    while (node.current_seq_index == 2 && ticks < 250) {
+        t += dt;
+        node.handleVisionPacket(makeVisionPacket(current, world_gates), t);
+        FlightCommand cmd = node.tick(current, dt);
+        if (cmd.enable) {
+            current.x = cmd.target_x;
+            current.y = cmd.target_y;
+            current.z = cmd.target_z;
+            current.yaw = cmd.target_yaw;
+        }
+        ticks++;
+    }
+
     EXPECT_EQ(node.current_seq_index, 3u);
     EXPECT_GT(current.x, 3.0); // Exited Gate 3 on +X side
 }

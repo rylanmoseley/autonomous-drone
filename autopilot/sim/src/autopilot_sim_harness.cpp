@@ -71,6 +71,10 @@ void AutopilotSimHarness::reset(const Pose& initial_pose) {
     last_observed_seq_index_ = 0;
     min_clearance_recorded_ = 1e9;
     vision_seq_id_ = 0;
+    autopilot_.setState(FlightState::FLIGHT_STATE_STANDBY_DISARM);
+    autopilot_.getSequencer().reset();
+    autopilot_.getEstimator().reset();
+    autopilot_.planner.reset();
 }
 
 void AutopilotSimHarness::injectVisionTelemetry(double current_time) {
