@@ -105,31 +105,43 @@ VisionPacket PerceptionCoordinator::transformVisionGoals(const VisionPacket& pkt
 
             Quatf q_cam = hyp.orientation_cam;
 
-            // Drone orientation quaternion:
-            double cy_d = std::cos(cur.yaw * 0.5), sy_d = std::sin(cur.yaw * 0.5);
-            double cp_d = std::cos(cur.pitch * 0.5), sp_d = std::sin(cur.pitch * 0.5);
-            double cr_d = std::cos(cur.roll * 0.5), sr_d = std::sin(cur.roll * 0.5);
+            bool is_cam_identity = (std::abs(q_cam.w - 1.0f) < 1e-4f &&
+                                    std::abs(q_cam.x) < 1e-4f &&
+                                    std::abs(q_cam.y) < 1e-4f &&
+                                    std::abs(q_cam.z) < 1e-4f);
 
-            Quatf q_drone;
-            q_drone.w = static_cast<float>(cr_d * cp_d * cy_d + sr_d * sp_d * sy_d);
-            q_drone.x = static_cast<float>(sr_d * cp_d * cy_d - cr_d * sp_d * sy_d);
-            q_drone.y = static_cast<float>(cr_d * sp_d * cy_d + sr_d * cp_d * sy_d);
-            q_drone.z = static_cast<float>(cr_d * cp_d * sy_d - sr_d * sp_d * cy_d);
-
-            // Compound rotation: q_world = q_drone * q_cam
             Quatf q_world;
-            q_world.w = q_drone.w * q_cam.w - q_drone.x * q_cam.x - q_drone.y * q_cam.y - q_drone.z * q_cam.z;
-            q_world.x = q_drone.w * q_cam.x + q_drone.x * q_cam.w + q_drone.y * q_cam.z - q_drone.z * q_cam.y;
-            q_world.y = q_drone.w * q_cam.y - q_drone.x * q_cam.z + q_drone.y * q_cam.w + q_drone.z * q_cam.x;
-            q_world.z = q_drone.w * q_cam.z + q_drone.x * q_cam.y - q_drone.y * q_cam.x + q_drone.z * q_cam.w;
+            if (is_cam_identity) {
+                // When vision reports identity orientation (planar 2D detection without 3D solvePnP),
+                // the gate is upright and orthogonal to the arena coordinates (yaw = 0, pitch = 0, roll = 0).
+                // Do not compound with drone heading, which would corrupt gate yaw to the viewing angle!
+                q_world = Quatf{1.0f, 0.0f, 0.0f, 0.0f};
+            } else {
+                // Drone orientation quaternion:
+                double cy_d = std::cos(cur.yaw * 0.5), sy_d = std::sin(cur.yaw * 0.5);
+                double cp_d = std::cos(cur.pitch * 0.5), sp_d = std::sin(cur.pitch * 0.5);
+                double cr_d = std::cos(cur.roll * 0.5), sr_d = std::sin(cur.roll * 0.5);
 
-            float norm = std::sqrt(q_world.w * q_world.w + q_world.x * q_world.x +
-                                   q_world.y * q_world.y + q_world.z * q_world.z);
-            if (norm > 1e-6f) {
-                q_world.w /= norm;
-                q_world.x /= norm;
-                q_world.y /= norm;
-                q_world.z /= norm;
+                Quatf q_drone;
+                q_drone.w = static_cast<float>(cr_d * cp_d * cy_d + sr_d * sp_d * sy_d);
+                q_drone.x = static_cast<float>(sr_d * cp_d * cy_d - cr_d * sp_d * sy_d);
+                q_drone.y = static_cast<float>(cr_d * sp_d * cy_d + sr_d * cp_d * sy_d);
+                q_drone.z = static_cast<float>(cr_d * cp_d * sy_d - sr_d * sp_d * cy_d);
+
+                // Compound rotation: q_world = q_drone * q_cam
+                q_world.w = q_drone.w * q_cam.w - q_drone.x * q_cam.x - q_drone.y * q_cam.y - q_drone.z * q_cam.z;
+                q_world.x = q_drone.w * q_cam.x + q_drone.x * q_cam.w + q_drone.y * q_cam.z - q_drone.z * q_cam.y;
+                q_world.y = q_drone.w * q_cam.y - q_drone.x * q_cam.z + q_drone.y * q_cam.w + q_drone.z * q_cam.x;
+                q_world.z = q_drone.w * q_cam.z + q_drone.x * q_cam.y - q_drone.y * q_cam.x + q_drone.z * q_cam.w;
+
+                float norm = std::sqrt(q_world.w * q_world.w + q_world.x * q_world.x +
+                                       q_world.y * q_world.y + q_world.z * q_world.z);
+                if (norm > 1e-6f) {
+                    q_world.w /= norm;
+                    q_world.x /= norm;
+                    q_world.y /= norm;
+                    q_world.z /= norm;
+                }
             }
             hyp.orientation_cam = q_world;
         }

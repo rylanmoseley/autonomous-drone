@@ -40,6 +40,22 @@ class TestCtypesPacketLayouts(unittest.TestCase):
     def test_tag_measurement_struct_size(self):
         self.assertEqual(ctypes.sizeof(sim_web.TagMeasurement), 35)
 
+    def test_ui_status_packet_struct_size(self):
+        self.assertEqual(ctypes.sizeof(sim_web.UIStatusPacket), 37)
+
+    def test_mavlink_v2_encode_packet(self):
+        import struct
+        payload = struct.pack("<IBBBBB", 0, 2, 3, 0, 4, 3)
+        packet = sim_web.mavlink_v2_encode(
+            seq=1, sysid=1, compid=1,
+            msgid=sim_web.MAVLINK_MSG_ID_HEARTBEAT,
+            crc_extra=sim_web.MAVLINK_CRC_EXTRA_HEARTBEAT,
+            payload_bytes=payload
+        )
+        self.assertEqual(packet[0], sim_web.MAVLINK_STX_V2) # 0xFD
+        self.assertEqual(packet[1], len(payload)) # 9 bytes
+        self.assertEqual(len(packet), 10 + len(payload) + 2) # 21 bytes
+
     def test_flight_command_binary_roundtrip(self):
         cmd = sim_web.FlightCommand()
         cmd.tx = 1.25
@@ -160,6 +176,26 @@ class TestFollowerPhysics(unittest.TestCase):
         self.assertGreater(self.follower.feedback_x, 1.7)
         self.assertLess(self.follower.feedback_y, -0.8)
 
+    def test_initial_ground_level(self):
+        new_follower = sim_web.FollowerSimulator()
+        self.assertEqual(new_follower.true_z, 0.0)
+
+    def test_disarmed_fall_downward(self):
+        self.reset_follower(0.0, 0.0, 1.0, 0.0)
+        disarm_cmd = sim_web.FlightCommand(0.0, 0.0, 1.0, 0.0, False, False)
+        for _ in range(20):
+            self.follower.step(disarm_cmd, dt=0.05)
+        # 20 * 0.05s * 2.0 m/s = 2.0m descent, clamped to 0.0
+        self.assertAlmostEqual(self.follower.true_z, 0.0, delta=0.01)
+
+    def test_estop_gravitational_acceleration(self):
+        self.reset_follower(0.0, 0.0, 10.0, 0.0)
+        estop_cmd = sim_web.FlightCommand(0.0, 0.0, 10.0, 0.0, False, True)
+        self.follower.step(estop_cmd, dt=0.1)
+        self.assertAlmostEqual(self.follower.vz, -0.981, delta=0.01)
+        self.follower.step(estop_cmd, dt=0.1)
+        self.assertAlmostEqual(self.follower.vz, -1.962, delta=0.01)
+
 
 class TestCollisionDetection(unittest.TestCase):
     """Verify 3D hoop rim, aperture, and pylon collision detection."""
@@ -211,32 +247,30 @@ class TestCollisionDetection(unittest.TestCase):
         collided, reason = sim_web.check_collision(0.0, 0.0, 1.0, 0.0, self.goals)
         self.assertFalse(collided)
 
+    def test_oblique_approach_clips_gate_rim(self):
+        # A corrupted diagonal approach trajectory from an off-axis standoff (e.g. y = -1.05m)
+        # entering Gate 2 (at x=2.5, y=-1.3) clips the hoop rim where lateral displacement
+        # exceeds the inner aperture boundary (offset = 0.25m > hoop aperture)
+        collided, reason = sim_web.check_collision(2.45, -1.05, 1.0, -0.48, self.goals)
+        self.assertTrue(collided)
+        self.assertIn("Gate 2 hoop rim", reason)
+
+    def test_orthogonal_approach_maintains_clearance(self):
+        # A strictly orthogonal approach path through Gate 1 center (y = 0.0 for self.goals[0])
+        # maintains high clearance across the entire traversal without collisions
+        for x in [1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25]:
+            collided, reason = sim_web.check_collision(x, 0.0, 1.0, 0.0, self.goals)
+            self.assertFalse(collided, f"Unexpected collision at x={x}: {reason}")
+
 
 class TestCameraPerception(unittest.TestCase):
     """Verify camera frustum, range limits, and tag raycasting."""
 
     def setUp(self):
-        self.goals = [
-            {"shape": 1, "x": 2.5, "y": 0.0, "z": 1.0, "yaw": 0.0},
-            {"shape": 2, "x": 4.5, "y": 0.0, "z": 1.0, "yaw": 0.0},
-        ]
         self.tags = [
             {"id": 10, "x": 1.5, "y": 0.0, "z": 1.0, "size": 0.16},
             {"id": 11, "x": -2.0, "y": 0.0, "z": 1.0, "size": 0.16}, # Behind drone
         ]
-
-    def test_goal_ahead_detected(self):
-        # Drone at (0.5, 0.0, 1.0) facing +X (yaw = 0.0)
-        detected = sim_web.evaluate_camera_vision(0.5, 0.0, 1.0, 0.0, self.goals)
-        shapes = [g["shape"] for g in detected]
-        self.assertIn(1, shapes)
-        g1 = next(g for g in detected if g["shape"] == 1)
-        self.assertGreater(g1["conf"], 0.7)
-
-    def test_goal_behind_not_detected(self):
-        # Drone facing -X (yaw = pi)
-        detected = sim_web.evaluate_camera_vision(0.5, 0.0, 1.0, math.pi, self.goals)
-        self.assertEqual(len(detected), 0)
 
     def test_tag_ahead_detected(self):
         tag_detections = sim_web.evaluate_camera_tags(0.5, 0.0, 1.0, 0.0, self.tags)

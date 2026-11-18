@@ -13,6 +13,7 @@ import base64
 import subprocess
 import atexit
 import signal
+import struct
 
 try:
     import websockets
@@ -159,6 +160,54 @@ class TelemetryPacket(ctypes.Structure):
         ("cpu_temperature_c", ctypes.c_float),
     ]
 
+class UIStatusPacket(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("msg_type", ctypes.c_uint8),
+        ("sequence_id", ctypes.c_uint32),
+        ("timestamp_ns", ctypes.c_uint64),
+        ("flight_state", ctypes.c_uint8),
+        ("is_armed", ctypes.c_uint8),
+        ("estop_active", ctypes.c_uint8),
+        ("active_sequence_len", ctypes.c_uint8),
+        ("current_seq_index", ctypes.c_uint8),
+        ("current_target_shape", ctypes.c_uint8),
+        ("configured_end_action", ctypes.c_uint8),
+        ("battery_voltage", ctypes.c_float),
+        ("battery_remaining", ctypes.c_float),
+        ("active_error_flags", ctypes.c_uint32),
+        ("last_acked_cmd_id", ctypes.c_uint32),
+        ("cmd_ack_result", ctypes.c_uint8),
+    ]
+
+# ---------------------------------------------------------------------------
+# MAVLink v2 Protocol Encoder & Checksum Helpers
+# ---------------------------------------------------------------------------
+MAVLINK_STX_V2 = 0xFD
+MAVLINK_MSG_ID_HEARTBEAT = 0
+MAVLINK_CRC_EXTRA_HEARTBEAT = 50
+MAVLINK_MSG_ID_ATTITUDE = 30
+MAVLINK_CRC_EXTRA_ATTITUDE = 39
+MAVLINK_MSG_ID_LOCAL_POSITION_NED = 32
+MAVLINK_CRC_EXTRA_LOCAL_POSITION_NED = 185
+
+def mavlink_crc_accumulate(data_byte, crc):
+    tmp = data_byte ^ (crc & 0xFF)
+    tmp = (tmp ^ (tmp << 4)) & 0xFF
+    return ((crc >> 8) ^ (tmp << 8) ^ (tmp << 3) ^ (tmp >> 4)) & 0xFFFF
+
+def mavlink_v2_encode(seq, sysid, compid, msgid, crc_extra, payload_bytes):
+    p_len = len(payload_bytes)
+    hdr = struct.pack("<BBBBBBB3B", MAVLINK_STX_V2, p_len, 0, 0, seq & 0xFF, sysid, compid,
+                      msgid & 0xFF, (msgid >> 8) & 0xFF, (msgid >> 16) & 0xFF)
+    crc = 0xFFFF
+    for b in hdr[1:]:
+        crc = mavlink_crc_accumulate(b, crc)
+    for b in payload_bytes:
+        crc = mavlink_crc_accumulate(b, crc)
+    crc = mavlink_crc_accumulate(crc_extra, crc)
+    return hdr + payload_bytes + struct.pack("<H", crc)
+
 # ---------------------------------------------------------------------------
 # Kinematic Follower with Configurable Imputed Noise
 # ---------------------------------------------------------------------------
@@ -184,7 +233,7 @@ class FollowerSimulator:
 
         self.true_x = 0.0
         self.true_y = 0.0
-        self.true_z = 1.0
+        self.true_z = 0.0 # Start at launchpad ground level
         self.true_yaw = 0.0
         self.vx = 0.0
         self.vy = 0.0
@@ -192,7 +241,7 @@ class FollowerSimulator:
 
         self.feedback_x = 0.0
         self.feedback_y = 0.0
-        self.feedback_z = 1.0
+        self.feedback_z = 0.0
         self.feedback_yaw = 0.0
 
         self.total_samples = 0
@@ -201,7 +250,7 @@ class FollowerSimulator:
         self.current_error = 0.0
         self.total_dist = 0.0
         self.tag_corrections = 0
-        self.last_target = {"x": 0.0, "y": 0.0, "z": 1.0, "yaw": 0.0}
+        self.last_target = {"x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0}
 
     def correct_drift(self, x, y, z, yaw, confidence=0.95):
         with self.lock:
@@ -217,15 +266,22 @@ class FollowerSimulator:
 
     def step(self, cmd, dt):
         with self.lock:
+            if cmd and cmd.est:
+                self.vx = 0.0
+                self.vy = 0.0
+                self.vz -= 9.81 * dt # Integrate gravitational acceleration
+                self.true_z = max(0.0, self.true_z + self.vz * dt)
+                if self.true_z <= 0.0:
+                    self.vz = 0.0
+                self._apply_noise()
+                return
+
             if not cmd or not cmd.en:
                 self.vx = 0.0
                 self.vy = 0.0
                 self.vz = 0.0
-                self._apply_noise()
-                return
-
-            if cmd.est:
-                self.true_z = max(0.0, self.true_z - 9.81 * dt * dt)
+                if self.true_z > 0.0:
+                    self.true_z = max(0.0, self.true_z - 2.0 * dt)
                 self._apply_noise()
                 return
 
@@ -381,127 +437,10 @@ global_detections = []
 # ---------------------------------------------------------------------------
 # Vision Perception & Collision Modeling
 # ---------------------------------------------------------------------------
-current_detections = [] # Active camera frame detections for HUD
 current_tag_detections = []
 collision_state = {"collision": False, "object": "", "time": 0.0}
 mission_status_text = "STANDBY (Ready)"
 last_cmd_time = 0.0
-
-def evaluate_camera_vision(true_x, true_y, true_z, true_yaw, goals, true_pitch=0.0, true_roll=0.0):
-    cy, sy = math.cos(true_yaw), math.sin(true_yaw)
-    cp, sp = math.cos(true_pitch), math.sin(true_pitch)
-    cr, sr = math.cos(true_roll), math.sin(true_roll)
-
-    # 3D attitude matrix (order YZX: R = Ry(yaw) * Rz(-pitch) * Rx(roll))
-    r00 = cy * cp
-    r01 = cy * sp * cr + sy * sr
-    r02 = -cy * sp * sr + sy * cr
-
-    r10 = -sp
-    r11 = cp * cr
-    r12 = -cp * sr
-
-    r20 = -sy * cp
-    r21 = -sy * sp * cr + cy * sr
-    r22 = sy * sp * sr + cy * cr
-
-    # Camera origin in world coordinates (mount offset: 0.18m forward, 0.04m up):
-    cam_x = true_x + r00 * 0.18 + r01 * 0.04
-    cam_y = true_y - (r20 * 0.18 + r21 * 0.04)
-    cam_z = true_z + r10 * 0.18 + r11 * 0.04
-
-    # Camera basis vectors in world coordinates:
-    fwd_x, fwd_y, fwd_z = r00, -r20, r10
-    right_x, right_y, right_z = r02, -r22, r12
-    down_x, down_y, down_z = -r01, r21, -r11
-
-    # 70 deg horiz FOV (+-35 deg), 50 deg vert FOV (+-25 deg)
-    fx = 160.0 / math.tan(math.radians(35.0))
-    fy = 120.0 / math.tan(math.radians(25.0))
-
-    detections = []
-
-    for g in goals:
-        gx, gy, gz = float(g["x"]), float(g["y"]), float(g["z"])
-        gyaw = float(g.get("yaw", 0.0))
-        shape_type = int(g.get("shape", g.get("id", 1)))
-
-        dx = gx - cam_x
-        dy = gy - cam_y
-        dz = gz - cam_z
-        dist = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        # Range filter [0.15m, 6.00m]
-        if dist < 0.15 or dist > 6.00:
-            continue
-
-        fwd = dx * fwd_x + dy * fwd_y + dz * fwd_z
-        lat = dx * right_x + dy * right_y + dz * right_z
-        vert_down = dx * down_x + dy * down_y + dz * down_z
-
-        # Must be in front of camera
-        if fwd <= 0.15:
-            continue
-
-        h_angle = math.atan2(lat, fwd)
-        v_angle = math.atan2(vert_down, fwd)
-        if abs(h_angle) > math.radians(35.0) or abs(v_angle) > math.radians(25.0):
-            continue
-
-        # Line of Sight / Occlusion check against closer hoops
-        occluded = False
-        ray_x, ray_y, ray_z = dx / dist, dy / dist, dz / dist
-        for other in goals:
-            if other.get("id") == g.get("id"):
-                continue
-            ox = float(other["x"]) - cam_x
-            oy = float(other["y"]) - cam_y
-            oz = float(other["z"]) - cam_z
-            o_dist = math.sqrt(ox*ox + oy*oy + oz*oz)
-            if o_dist < dist - 0.25:
-                proj = ox * ray_x + oy * ray_y + oz * ray_z
-                if 0 < proj < dist:
-                    perp_sq = (ox - proj * ray_x)**2 + (oy - proj * ray_y)**2 + (oz - proj * ray_z)**2
-                    if perp_sq < (0.28 ** 2):
-                        occluded = True
-                        break
-        if occluded:
-            continue
-
-        u = int(160.0 + fx * (lat / fwd))
-        v = int(120.0 + fy * (vert_down / fwd))
-        box_size = int(max(18, min(140, fx * 0.40 / fwd)))
-
-        noise_pos = 0.012 * (dist / 1.5)
-        meas_x = gx + random.gauss(0, noise_pos)
-        meas_y = gy + random.gauss(0, noise_pos)
-        meas_z = gz + random.gauss(0, noise_pos * 0.5)
-
-        rel_yaw = gyaw - true_yaw
-        while rel_yaw > math.pi: rel_yaw -= 2.0 * math.pi
-        while rel_yaw < -math.pi: rel_yaw += 2.0 * math.pi
-        meas_cam_yaw = rel_yaw + random.gauss(0, 0.015)
-        conf = max(0.45, min(0.99, 1.0 - (dist / 6.00) * 0.45))
-
-        detections.append({
-            "id": g.get("id", shape_type),
-            "shape": shape_type,
-            "dist": round(dist, 2),
-            "fwd": fwd,
-            "lat": lat,
-            "vert": vert_down,
-            "x": meas_x,
-            "y": meas_y,
-            "z": meas_z,
-            "yaw": meas_cam_yaw,
-            "world_yaw": gyaw,
-            "conf": round(conf, 2),
-            "u": u,
-            "v": v,
-            "box_size": box_size
-        })
-
-    return detections
 
 def evaluate_camera_tags(true_x, true_y, true_z, true_yaw, tags, true_pitch=0.0, true_roll=0.0):
     cy, sy = math.cos(true_yaw), math.sin(true_yaw)
@@ -676,6 +615,86 @@ def check_collision(px, py, pz, pyaw, goals):
 
     return False, ""
 
+# ---------------------------------------------------------------------------
+# UI Protocol & Status Management (Port 14552 / Ingress Port 14558)
+# ---------------------------------------------------------------------------
+ui_client_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    ui_client_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ui_client_sock.bind(("0.0.0.0", 14558))
+except Exception as e:
+    print(f"[SIM] Warning binding ui_client_sock to 14558: {e}")
+
+latest_ui_status = None
+last_ui_status_time = 0.0
+cmd_counter = 0
+
+FLIGHT_STATE_NAMES = {
+    0: "BOOT",
+    1: "STANDBY (Disarmed)",
+    2: "ARMED",
+    3: "TAKEOFF",
+    4: "GOAL SEEK",
+    5: "PATH FOLLOWING",
+    6: "HOVER WAIT",
+    7: "LANDING",
+    8: "ROTOR STOPPED",
+    9: "ESTOP TRIPPED"
+}
+
+def send_ui_command(cmd_val, sequence=None, end_action=0, use_tube=0, tube_y=0.0, tube_z=0.0):
+    global cmd_counter
+    cmd = UICommandPacket()
+    cmd.msg_type = 2 # MSG_TYPE_UI_CMD
+    with state_lock:
+        cmd_counter += 1
+        cmd.command_id = cmd_counter
+    cmd.timestamp_ns = int(time.time() * 1e9)
+    cmd.command = cmd_val
+    if sequence is not None:
+        cmd.sequence_length = min(len(sequence), 16)
+        for i, s in enumerate(sequence[:16]):
+            cmd.goal_sequence[i] = int(s)
+    else:
+        cmd.sequence_length = 0
+    cmd.end_action = int(end_action)
+    cmd.hover_timeout_s = 0.0
+    cmd.use_tube_constraint = int(use_tube)
+    cmd.tube_rail_y = float(tube_y)
+    cmd.tube_rail_z = float(tube_z)
+    try:
+        ui_client_sock.sendto(bytes(cmd), ("127.0.0.1", 14552))
+    except Exception:
+        pass
+
+def ui_status_thread():
+    global latest_ui_status, last_ui_status_time, mission_status_text
+    ui_client_sock.settimeout(0.2)
+    last_poll_time = 0.0
+    while True:
+        now = time.time()
+        # Poll UI status at 5 Hz with UI_CMD_NONE (0)
+        if now - last_poll_time >= 0.2:
+            send_ui_command(0)
+            last_poll_time = now
+
+        try:
+            data, addr = ui_client_sock.recvfrom(2048)
+            if len(data) == ctypes.sizeof(UIStatusPacket):
+                pkt = UIStatusPacket.from_buffer_copy(data)
+                if pkt.msg_type == 3: # MSG_TYPE_UI_STATUS
+                    latest_ui_status = pkt
+                    last_ui_status_time = time.time()
+                    with state_lock:
+                        if not collision_state["collision"]:
+                            if pkt.estop_active or pkt.flight_state == 9:
+                                mission_status_text = "ESTOP TRIPPED"
+                            else:
+                                mission_status_text = FLIGHT_STATE_NAMES.get(pkt.flight_state, f"STATE {pkt.flight_state}")
+        except socket.timeout:
+            pass
+        except Exception:
+            time.sleep(0.05)
 def fcu_thread():
     try:
         _fcu_thread()
@@ -695,15 +714,9 @@ def step_fcu(dt=0.05, last_cmd=None, now=None):
 
     if last_cmd is not None and (now - last_cmd_time) < 1.0 and last_cmd.en:
         active_cmd = last_cmd
-        mission_status_text = "AUTOPILOT RUNNING (Port 14551)"
     else:
         # Hover / standby when Autopilot has not engaged motors or is disarmed
         active_cmd = FlightCommand(follower.true_x, follower.true_y, follower.true_z, follower.true_yaw, False, False)
-        if not collision_state["collision"]:
-            if (now - last_cmd_time) < 3.0:
-                mission_status_text = "AUTOPILOT STANDBY"
-            else:
-                mission_status_text = "STANDBY (Autopilot Ready on UDP 14551/14552)"
 
     # Check for physical collisions against hoop structures
     with state_lock:
@@ -715,6 +728,7 @@ def step_fcu(dt=0.05, last_cmd=None, now=None):
             collision_state["time"] = now
             mission_status_text = f"CRASH: {hit_msg}"
             print(f"[SIM] CRASH: {hit_msg} at drone pos=({follower.true_x:.3f}, {follower.true_y:.3f}, {follower.true_z:.3f})")
+            send_ui_command(7) # UI_CMD_ESTOP: notifies AutopilotNode to trip estop immediately
             active_cmd = FlightCommand(follower.true_x, follower.true_y, max(0.0, follower.true_z - 0.2), follower.true_yaw, False, True)
 
     follower.step(active_cmd, dt)
@@ -724,11 +738,18 @@ def step_fcu(dt=0.05, last_cmd=None, now=None):
 def _fcu_thread():
     global last_cmd_time, last_fcu_cmd
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    except Exception:
+        pass
     sock.bind(("0.0.0.0", 14551))
     sock.setblocking(False)
 
     last_fcu_cmd = None
     dt = 0.05
+    mav_seq = 0
+    step_count = 0
+    start_time = time.time()
 
     while True:
         while True:
@@ -742,14 +763,19 @@ def _fcu_thread():
                     payload_len = data[1]
                     msgid = data[7] | (data[8] << 8) | (data[9] << 16)
                     if msgid == 102 and len(data) >= 10 + 32: # VISION_POSITION_ESTIMATE
-                        import struct
                         usec, x, y, z, roll, pitch, yaw = struct.unpack_from("<Qffffff", data[10:])
                         follower.correct_drift(x, y, z, yaw)
                     elif msgid == 84 and len(data) >= 10 + 53: # SET_POSITION_TARGET_LOCAL_NED
-                        import struct
                         t_boot, x, y, z, vx, vy, vz, afx, afy, afz, yaw, yaw_rate = struct.unpack_from("<Ifffffffffff", data[10:])
                         last_fcu_cmd = FlightCommand(x, y, -z, yaw, True, False)
                         last_cmd_time = time.time()
+                    elif msgid == 76 and len(data) >= 10 + 30: # COMMAND_LONG
+                        param1, param2, p3, p4, p5, p6, p7, command = struct.unpack_from("<fffffffH", data[10:])
+                        if command == 400: # MAV_CMD_COMPONENT_ARM_DISARM
+                            if param1 == 0.0:
+                                is_estop = (param2 == 21196.0)
+                                last_fcu_cmd = FlightCommand(follower.true_x, follower.true_y, follower.true_z, follower.true_yaw, False, is_estop)
+                                last_cmd_time = time.time()
             except BlockingIOError:
                 break
             except Exception as e:
@@ -758,7 +784,7 @@ def _fcu_thread():
 
         active_cmd = step_fcu(dt, last_fcu_cmd)
 
-        # Transmit feedback pose in Telemetry datagram to Autopilot
+        # Transmit feedback pose in Telemetry datagram and MAVLink v2 to Autopilot
         with follower.lock:
             c_yaw = math.cos(follower.true_yaw)
             s_yaw = math.sin(follower.true_yaw)
@@ -766,10 +792,39 @@ def _fcu_thread():
             v_right = follower.vx * s_yaw - follower.vy * c_yaw
             f_pitch = max(-0.35, min(0.35, v_fwd / 9.81))
             f_roll = max(-0.35, min(0.35, v_right / 9.81))
-            p = Pose(follower.feedback_x, follower.feedback_y, follower.feedback_z,
-                     f_roll, f_pitch, follower.feedback_yaw, time.time(), 1.0)
+            fb_x = follower.feedback_x
+            fb_y = follower.feedback_y
+            fb_z = follower.feedback_z
+            fb_yaw = follower.feedback_yaw
+            f_vx = follower.vx
+            f_vy = follower.vy
+            f_vz = follower.vz
+            p = Pose(fb_x, fb_y, fb_z, f_roll, f_pitch, fb_yaw, time.time(), 1.0)
+
+        # 1. Direct mock Telemetry struct (backward compatibility)
         telem = Telemetry(p, 92, False)
         sock.sendto(bytes(telem), ("127.0.0.1", 14550))
+
+        # 2. MAVLink v2 LOCAL_POSITION_NED (#32)
+        # Note: ArduPilot NED convention: -Z corresponds to +altitude
+        time_boot_ms = int((time.time() - start_time) * 1000) & 0xFFFFFFFF
+        pos_payload = struct.pack("<Iffffff", time_boot_ms, fb_x, fb_y, -fb_z, f_vx, f_vy, -f_vz)
+        mav_pos = mavlink_v2_encode(mav_seq, 1, 1, MAVLINK_MSG_ID_LOCAL_POSITION_NED, MAVLINK_CRC_EXTRA_LOCAL_POSITION_NED, pos_payload)
+        sock.sendto(mav_pos, ("127.0.0.1", 14550))
+
+        # 3. MAVLink v2 ATTITUDE (#30)
+        att_payload = struct.pack("<Iffffff", time_boot_ms, f_roll, f_pitch, fb_yaw, 0.0, 0.0, 0.0)
+        mav_att = mavlink_v2_encode(mav_seq, 1, 1, MAVLINK_MSG_ID_ATTITUDE, MAVLINK_CRC_EXTRA_ATTITUDE, att_payload)
+        sock.sendto(mav_att, ("127.0.0.1", 14550))
+
+        # 4. Periodic MAVLink v2 HEARTBEAT (#0) at ~1 Hz (every 20 steps)
+        if step_count % 20 == 0:
+            hb_payload = struct.pack("<IBBBBB", 0, 2, 3, 0, 4, 3)
+            mav_hb = mavlink_v2_encode(mav_seq, 1, 1, MAVLINK_MSG_ID_HEARTBEAT, MAVLINK_CRC_EXTRA_HEARTBEAT, hb_payload)
+            sock.sendto(mav_hb, ("127.0.0.1", 14550))
+
+        mav_seq = (mav_seq + 1) & 0xFF
+        step_count += 1
         time.sleep(dt)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -938,22 +993,15 @@ def stop_backend_nodes():
 atexit.register(stop_backend_nodes)
 
 def vision_thread():
-    global current_detections, current_tag_detections
+    global current_tag_detections
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     seq_id = 0
     while True:
         now = time.time()
-        # If the real C++ vision node is active, do not inject synthetic vision packets
-        if (now - last_vision_node_time) < 1.5:
-            time.sleep(0.05)
-            continue
-
         with state_lock:
             enabled = vision_enabled
-            goals = list(vision_goals)
             tags = list(vision_tags)
 
-        dets = []
         tag_dets = []
         if enabled:
             with follower.lock:
@@ -965,45 +1013,19 @@ def vision_thread():
                 tpitch = max(-0.35, min(0.35, v_fwd / 9.81))
                 troll = max(-0.35, min(0.35, v_right / 9.81))
 
-            dets = evaluate_camera_vision(tx, ty, tz, tyaw, goals, tpitch, troll)
             tag_dets = evaluate_camera_tags(tx, ty, tz, tyaw, tags, tpitch, troll)
 
             with state_lock:
-                current_detections = list(dets)
                 current_tag_detections = list(tag_dets)
 
-            # Synthetic fallback packet only sent if real vision_node is offline
+            # VisionPacket: forward surveyed AprilTags to AutopilotNode for EKF3 drift correction.
+            # All hoop/gate detection is strictly owned by the C++ vision_node over UDP 14553.
             pkt = VisionPacket()
             pkt.msg_type = 1 # MSG_TYPE_VISION
             pkt.sequence_id = seq_id
             seq_id += 1
             pkt.timestamp_ns = int(now * 1e9)
-
-            # Goals reported in VisionPacket
-            pkt.num_goals_reported = min(len(goals), 3)
-            for i, g in enumerate(goals[:3]):
-                gm = pkt.goals[i]
-                shape_type = int(g.get("shape", g.get("id", i + 1)))
-                gm.shape_type = shape_type
-
-                matching_det = next((d for d in dets if d["shape"] == shape_type), None)
-                if matching_det is not None:
-                    gm.is_detected = 1
-                    gm.centroid.u = float(matching_det["u"])
-                    gm.centroid.v = float(matching_det["v"])
-                    gm.centroid.x = float(matching_det["u"])
-                    gm.centroid.y = float(matching_det["v"])
-                    gm.num_hypotheses = 1
-                    cam_fwd = float(matching_det.get("fwd", matching_det["dist"]))
-                    cam_lat = float(matching_det.get("lat", 0.0))
-                    cam_vert = float(matching_det.get("vert", 0.0))
-                    gm.hypotheses[0].position_cam = Vec3f(cam_lat, cam_vert, cam_fwd)
-                    gm.hypotheses[0].confidence = float(matching_det["conf"])
-                    yaw = float(matching_det["yaw"])
-                    gm.hypotheses[0].orientation_cam = Quatf(math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0))
-                else:
-                    gm.is_detected = 0
-                    gm.num_hypotheses = 0
+            pkt.num_goals_reported = 0
 
             # Global Tag Targets: populate detected tags
             pkt.num_tags_detected = min(len(tag_dets), 4)
@@ -1018,10 +1040,10 @@ def vision_thread():
             for i in range(len(tag_dets), 4):
                 pkt.tags[i].is_valid = 0
 
-            sock.sendto(bytes(pkt), ("127.0.0.1", 14553))
+            if pkt.num_tags_detected > 0:
+                sock.sendto(bytes(pkt), ("127.0.0.1", 14553))
         else:
             with state_lock:
-                current_detections = []
                 current_tag_detections = []
 
         time.sleep(0.05)
@@ -1057,11 +1079,26 @@ async def handler(websocket):
                     sim_state["status_text"] = mission_status_text
                     sim_state["collision"] = dict(collision_state)
 
+                    if latest_ui_status is not None and (now - last_ui_status_time) < 2.0:
+                        sim_state["flight_state"] = latest_ui_status.flight_state
+                        sim_state["is_armed"] = bool(latest_ui_status.is_armed)
+                        sim_state["estop_active"] = bool(latest_ui_status.estop_active)
+                        sim_state["seq_index"] = latest_ui_status.current_seq_index
+                        sim_state["target_shape"] = latest_ui_status.current_target_shape
+                        sim_state["active_seq_len"] = latest_ui_status.active_sequence_len
+                    else:
+                        sim_state["flight_state"] = 1 if (follower.true_z <= 0.05) else 6
+                        sim_state["is_armed"] = False
+                        sim_state["estop_active"] = False
+                        sim_state["seq_index"] = 0
+                        sim_state["target_shape"] = 0
+                        sim_state["active_seq_len"] = 0
+
                     # Authoritative detections from real C++ vision node
                     if (now - last_vision_node_time) < 2.0:
                         sim_state["detections"] = list(vision_node_detections)
                     else:
-                        sim_state["detections"] = list(current_detections)
+                        sim_state["detections"] = []
 
                     sim_state["tag_detections"] = list(current_tag_detections)
 
@@ -1095,39 +1132,24 @@ async def handler(websocket):
                 if raw_b64:
                     try:
                         jpeg_bytes = base64.b64decode(raw_b64)
-                        pip_forward_sock.sendto(jpeg_bytes, ("127.0.0.1", 14555))
+                        if len(jpeg_bytes) <= 65000:
+                            pip_forward_sock.sendto(jpeg_bytes, ("127.0.0.1", 14555))
                     except Exception:
                         pass
 
             elif msg_type == "ui":
                 cmd_val = data.get("command", 3)
                 goals_to_send = data.get("goals", vision_goals)
+                end_act = data.get("end_action", 0)
+                seq = [g.get("shape", g.get("id", i + 1)) for i, g in enumerate(goals_to_send)]
                 if cmd_val in (2, 7): # DISARM or ESTOP
                     with state_lock:
                         mission_status_text = "EMERGENCY STOPPED" if cmd_val == 7 else "DISARMED"
                     with follower.lock:
                         follower.vx = 0.0; follower.vy = 0.0; follower.vz = 0.0
                         if cmd_val == 7: # ESTOP immediately cuts power
-                            follower.true_z = max(0.0, follower.true_z - 0.5)
-
-                cmd = UICommandPacket()
-                cmd.msg_type = 2 # MSG_TYPE_UI_CMD
-                cmd_counter += 1
-                cmd.command_id = cmd_counter
-                cmd.timestamp_ns = int(time.time() * 1e9)
-                cmd.command = cmd_val
-                cmd.sequence_length = min(len(goals_to_send), 16)
-                for i, g in enumerate(goals_to_send[:16]):
-                    cmd.goal_sequence[i] = g.get("shape", g.get("id", i + 1))
-                cmd.end_action = data.get("end_action", 0) # MISSION_END_HOVER
-
-                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                sock.settimeout(0.1)
-                try:
-                    sock.sendto(bytes(cmd), ("127.0.0.1", 14552))
-                except Exception:
-                    pass
-                sock.close()
+                            follower.vz = -2.0
+                send_ui_command(cmd_val, sequence=seq, end_action=end_act)
 
             elif msg_type == "follower_config":
                 with follower.lock:
@@ -1153,17 +1175,16 @@ async def handler(websocket):
                     collision_state["collision"] = False
                     collision_state["object"] = ""
                     collision_state["time"] = 0.0
-                    current_detections.clear()
                     current_tag_detections.clear()
                     vision_node_detections.clear()
                 with follower.lock:
                     follower.true_x = 0.0
                     follower.true_y = 0.0
-                    follower.true_z = 1.0
+                    follower.true_z = 0.0 # Start at launchpad ground level
                     follower.true_yaw = 0.0
                     follower.feedback_x = 0.0
                     follower.feedback_y = 0.0
-                    follower.feedback_z = 1.0
+                    follower.feedback_z = 0.0 # Start at launchpad ground level
                     follower.feedback_yaw = 0.0
                     follower.vx = 0.0; follower.vy = 0.0; follower.vz = 0.0
                     follower.total_samples = 0
@@ -1171,22 +1192,10 @@ async def handler(websocket):
                     follower.max_error = 0.0
                     follower.current_error = 0.0
                     follower.total_dist = 0.0
-                    follower.last_target = {"x": 0.0, "y": 0.0, "z": 1.0, "yaw": 0.0}
+                    follower.last_target = {"x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0}
 
                 # Reset AutopilotNode internal state, GoalEstimator, and PathPlanner via UI_CMD_DISARM (2)
-                try:
-                    reset_cmd = UICommandPacket()
-                    reset_cmd.msg_type = 2 # MSG_TYPE_UI_CMD
-                    cmd_counter += 1
-                    reset_cmd.command_id = cmd_counter
-                    reset_cmd.timestamp_ns = int(time.time() * 1e9)
-                    reset_cmd.command = 2 # UI_CMD_DISARM
-                    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                    sock.sendto(bytes(reset_cmd), ("127.0.0.1", 14552))
-                    sock.close()
-                except Exception:
-                    pass
-
+                send_ui_command(2)
                 ensure_backend_nodes()
 
             elif msg_type == "toggle":
@@ -1196,21 +1205,8 @@ async def handler(websocket):
             elif msg_type == "update_goals":
                 with state_lock:
                     vision_goals = data["goals"]
-                try:
-                    cmd = UICommandPacket()
-                    cmd.msg_type = 2
-                    cmd_counter += 1
-                    cmd.command_id = cmd_counter
-                    cmd.timestamp_ns = int(time.time() * 1e9)
-                    cmd.command = 8 # UI_CMD_SET_SEQUENCE (8)
-                    cmd.sequence_length = min(len(vision_goals), 16)
-                    for i, g in enumerate(vision_goals[:16]):
-                        cmd.goal_sequence[i] = g.get("shape", g.get("id", i + 1))
-                    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                    sock.sendto(bytes(cmd), ("127.0.0.1", 14552))
-                    sock.close()
-                except Exception:
-                    pass
+                seq = [g.get("shape", g.get("id", i + 1)) for i, g in enumerate(vision_goals)]
+                send_ui_command(8, sequence=seq) # UI_CMD_SET_SEQUENCE (8)
 
             elif msg_type == "update_tags":
                 with state_lock:
@@ -1240,8 +1236,10 @@ if __name__ == '__main__':
         start_backend_nodes()
     t1 = threading.Thread(target=fcu_thread, daemon=True)
     t2 = threading.Thread(target=vision_thread, daemon=True)
+    t3 = threading.Thread(target=ui_status_thread, daemon=True)
     t1.start()
     t2.start()
+    t3.start()
     try:
         asyncio.run(main(port))
     except Exception as e:

@@ -284,7 +284,17 @@ void AutopilotNode::updateApproachDirection(const Pose& target_pose) {
     }
 
     Pose ref_pose = getCurrentPose();
-    active_orthogonal_path_ = planner.generateOrthogonalPath(target_pose, ref_pose, obstacles, 0.75);
+    double preferred_sign = 0.0;
+    if (sequencer.current_seq_index > 0) {
+        auto dir = planner.planApproachDirection(
+            target_pose,
+            sequencer.last_completed_goal_pose_,
+            sequencer.last_approach_dx_,
+            sequencer.last_approach_dy_,
+            true);
+        preferred_sign = dir.sign;
+    }
+    active_orthogonal_path_ = planner.generateOrthogonalPath(target_pose, ref_pose, obstacles, 0.75, preferred_sign);
     has_orthogonal_path_ = true;
 
     approach_dx = active_orthogonal_path_.normal_x;

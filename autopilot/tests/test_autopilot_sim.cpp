@@ -466,6 +466,21 @@ TEST(CollisionDetectorTest, AccurateHoopRimAndPylonCollisions) {
     auto res_far = CollisionDetector::check(0.0, 0.0, 1.0, 0.0, gates);
     EXPECT_FALSE(res_far.is_hit);
     EXPECT_GT(res_far.min_clearance_m, 1.5);
+
+    // 10. Oblique approach trajectory clips gate rim
+    // Lateral offset of 0.23m from gate center at x=1.95 clips the Circle rim (radius 0.22m, tube collision dist 0.09m)
+    auto res_oblique_clip = CollisionDetector::check(1.95, 0.23, 1.0, -0.48, gates);
+    EXPECT_TRUE(res_oblique_clip.is_hit);
+    EXPECT_EQ(res_oblique_clip.shape_hit, SHAPE_CIRCLE);
+
+    // 11. Orthogonal approach path maintains high clearance across entry and traversal
+    for (double x : {1.25, 1.50, 1.75, 2.0, 2.25, 2.50, 2.75}) {
+        auto res_ortho = CollisionDetector::check(x, 0.0, 1.0, 0.0, gates);
+        EXPECT_FALSE(res_ortho.is_hit) << "Unexpected collision along orthogonal path at x=" << x;
+        if (std::abs(x - 2.0) > 0.3) {
+            EXPECT_GT(res_ortho.min_clearance_m, 0.10);
+        }
+    }
 }
 
 // 14. Verify APF Repulsion Avoids Collision in Narrow Side-by-Side Gate Layout (0.9m spacing)
@@ -1257,6 +1272,56 @@ TEST(AutopilotSimulationHarnessTest, ContinuousRunAfterRunChaining) {
     EXPECT_EQ(passes3[2].shape, SHAPE_SQUARE);
     EXPECT_DOUBLE_EQ(passes3[2].direction, 1.0);
 }
+
+// 33. Verify Oblique Initial Drone Heading in Three-Gate Slalom
+// Tests closed-loop simulation when the drone starts with an off-axis heading (-27.5 deg).
+// Emits planar vision packets ({1, 0, 0, 0}), verifying that perception does not corrupt gate
+// yaw with the drone's heading, the orthogonal corridor is preserved, and the drone traverses
+// all 3 gates in order (+X, -X, +X) with zero collisions and safe clearance.
+TEST(AutopilotSimulationHarnessTest, ObliqueInitialHeadingThreeGateSlalomCleanTraversal) {
+    FollowerConfig cfg;
+    cfg.noise_enabled = true;
+    cfg.pos_noise_std_xy = 0.025;
+    cfg.pos_noise_std_z = 0.015;
+    cfg.yaw_noise_std = 0.02;
+    cfg.tau_xy = 0.15;
+    cfg.random_seed = 505;
+
+    AutopilotSimHarness harness(cfg);
+    Pose init_pose{};
+    init_pose.x = 0.0;
+    init_pose.y = -0.5;
+    init_pose.z = 0.0;
+    init_pose.yaw = -0.48; // -27.5 degrees oblique initial heading
+    init_pose.confidence = 1.0;
+    harness.reset(init_pose);
+
+    harness.setupMission({SHAPE_CIRCLE, SHAPE_TRIANGLE, SHAPE_SQUARE}, MISSION_END_LAND);
+    harness.addSimulatedGoal(SHAPE_CIRCLE, 2.5, -1.3, 1.0, 0.0);
+    harness.addSimulatedGoal(SHAPE_TRIANGLE, 2.5, 0.0, 1.0, 0.0);
+    harness.addSimulatedGoal(SHAPE_SQUARE, 2.5, 1.3, 1.0, 0.0);
+
+    MissionReport report = harness.runUntil(45.0, 0.05);
+    ASSERT_TRUE(report.mission_completed) << "Mission did not complete";
+    EXPECT_EQ(report.collision_count, 0u) << "Recorded " << report.collision_count << " collisions";
+    EXPECT_GT(report.min_clearance_m, 0.035) << "Clearance too small: " << report.min_clearance_m;
+
+    auto passes = extractGateCrossings(harness.getTrajectory());
+    ASSERT_EQ(passes.size(), 3u) << "Gate pass count != 3 (was " << passes.size() << ")";
+
+    EXPECT_EQ(passes[0].shape, SHAPE_CIRCLE);
+    EXPECT_DOUBLE_EQ(passes[0].direction, 1.0); // Gate 1: +X direction
+    EXPECT_NEAR(passes[0].cross_y, -1.3, 0.15);
+
+    EXPECT_EQ(passes[1].shape, SHAPE_TRIANGLE);
+    EXPECT_DOUBLE_EQ(passes[1].direction, -1.0); // Gate 2: -X direction
+    EXPECT_NEAR(passes[1].cross_y, 0.0, 0.15);
+
+    EXPECT_EQ(passes[2].shape, SHAPE_SQUARE);
+    EXPECT_DOUBLE_EQ(passes[2].direction, 1.0); // Gate 3: +X direction
+    EXPECT_NEAR(passes[2].cross_y, 1.3, 0.15);
+}
+
 
 
 
