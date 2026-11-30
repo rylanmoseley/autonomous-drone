@@ -34,8 +34,8 @@ ApproachCorridorPlanner::ApproachDirection ApproachCorridorPlanner::planApproach
         double delta_along = std::abs(seq_dx * prev_dir_x + seq_dy * prev_dir_y);
         double delta_perp = std::abs(-seq_dx * prev_dir_y + seq_dy * prev_dir_x);
 
-        // Side-by-side goals: significant lateral offset (>= 0.35m) and limited longitudinal offset (<= 1.2m)
-        if (delta_perp >= 0.35 && delta_along <= 1.20) {
+        // Side-by-side goals: predominantly lateral offset (delta_perp >= 0.35m, delta_along < delta_perp) and limited longitudinal offset (<= 1.2m)
+        if (delta_perp >= 0.35 && delta_along < delta_perp && delta_along <= 1.20) {
             // Reverse traversal direction relative to previous gate
             double dot_prev = hoop_nx * prev_dir_x + hoop_ny * prev_dir_y;
             approach_sign = (dot_prev >= 0.0) ? -1.0 : 1.0;

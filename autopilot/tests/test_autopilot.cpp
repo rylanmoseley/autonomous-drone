@@ -1230,3 +1230,112 @@ TEST(AutopilotTest, ObliqueDroneHeadingWithPlanarVisionMaintainsOrthogonalCorrid
     EXPECT_EQ(node.current_seq_index, 3u);
     EXPECT_GT(current.x, 3.0); // Exited Gate 3 on +X side
 }
+
+// 21. Verify Negative Measurement Invalidates Stale Goal Hypotheses In Camera Frustum
+TEST(AutopilotTest, NegativeMeasurementInvalidatesStaleGoalInFrustum) {
+    AutopilotNode node;
+    UICommandPacket cmd_pkt = {};
+    cmd_pkt.msg_type = MSG_TYPE_UI_CMD;
+    cmd_pkt.command = UI_CMD_START_MISSION;
+    cmd_pkt.sequence_length = 1;
+    cmd_pkt.goal_sequence[0] = SHAPE_CIRCLE;
+    cmd_pkt.end_action = MISSION_END_LAND;
+    node.handleCommand(cmd_pkt);
+
+    Pose current = {0.0, 0.0, 1.0, 0, 0, 0, 0, 1.0};
+    double dt = 0.05;
+    node.tick(current, dt);
+
+    // Initial vision packet: Circle gate reported at (2.0, 0.0, 1.0)
+    VisionPacket init_pkt = {};
+    init_pkt.msg_type = MSG_TYPE_VISION;
+    init_pkt.num_goals_reported = 1;
+    init_pkt.goals[0].shape_type = SHAPE_CIRCLE;
+    init_pkt.goals[0].is_detected = 1;
+    init_pkt.goals[0].num_hypotheses = 1;
+    init_pkt.goals[0].hypotheses[0].position_cam = {0.0f, 0.0f, 1.82f}; // Camera is at x=0.18, gate at x=2.0
+    init_pkt.goals[0].hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
+    init_pkt.goals[0].hypotheses[0].confidence = 0.95f;
+
+    node.handleVisionPacket(init_pkt, 1.0);
+
+    // Verify estimator has Circle in memory
+    TrackedGoal tg;
+    EXPECT_TRUE(node.getEstimator().getLastKnownEstimate(SHAPE_CIRCLE, tg));
+    EXPECT_NEAR(tg.pose.x, 2.0, 0.10);
+
+    // Drone moves forward to (0.5, 0.0, 1.0) looking directly at (2.0, 0.0, 1.0)
+    current.x = 0.5;
+    current.yaw = 0.0; // Pointed straight along +X
+    node.updateTelemetry(current);
+
+    // Send empty vision packets (gate is missing/absent from expected location)
+    VisionPacket empty_pkt = {};
+    empty_pkt.msg_type = MSG_TYPE_VISION;
+    empty_pkt.num_goals_reported = 0;
+
+    // Below confirmation threshold (e.g. 5 frames) -> still in memory
+    for (int i = 0; i < 5; ++i) {
+        node.handleVisionPacket(empty_pkt, 1.1 + i * dt);
+        node.tick(current, dt);
+    }
+    EXPECT_TRUE(node.getEstimator().getLastKnownEstimate(SHAPE_CIRCLE, tg));
+
+    // Exceed confirmation threshold (10+ frames of unobstructed negative observations)
+    for (int i = 5; i < 15; ++i) {
+        node.handleVisionPacket(empty_pkt, 1.1 + i * dt);
+        node.tick(current, dt);
+    }
+
+    // CRITICAL: Negative measurement has confirmed gate is NOT there!
+    // Stale estimate must be invalidated and cleared!
+    EXPECT_FALSE(node.getEstimator().getLastKnownEstimate(SHAPE_CIRCLE, tg));
+    EXPECT_EQ(node.getState(), FlightState::FLIGHT_STATE_GOAL_SEEK);
+
+    // Region (2.0, 0.0) must be recorded as surveyed empty
+    EXPECT_TRUE(node.getNegativeSurveyTracker().isRegionSurveyed(2.0, 0.0));
+}
+
+// 22. Verify Goal-Seek Mode Avoids Searching Surveyed Space and Explores Unsurveyed Regions
+TEST(AutopilotTest, GoalSeekModeNavigatesToUnsurveyedSpaceWhenTargetMissing) {
+    AutopilotNode node;
+    UICommandPacket cmd_pkt = {};
+    cmd_pkt.msg_type = MSG_TYPE_UI_CMD;
+    cmd_pkt.command = UI_CMD_START_MISSION;
+    cmd_pkt.sequence_length = 1;
+    cmd_pkt.goal_sequence[0] = SHAPE_TRIANGLE;
+    cmd_pkt.end_action = MISSION_END_LAND;
+    node.handleCommand(cmd_pkt);
+
+    Pose current = {0.5, 0.0, 1.0, 0, 0, 0, 0, 1.0};
+    double dt = 0.05;
+    node.tick(current, dt); // Takeoff -> PATH_FOLLOWING / GOAL_SEEK
+
+    // Explicitly mark (2.0, 0.0) as already surveyed empty
+    node.getNegativeSurveyTracker().markRegionSurveyed(2.0, 0.0, 1.0, 0.80);
+    EXPECT_TRUE(node.getNegativeSurveyTracker().isRegionSurveyed(2.0, 0.0));
+
+    // Initial 60 ticks in GOAL_SEEK: sweeps local vantage point (0.5, 0.0)
+    for (int i = 0; i < 60; ++i) {
+        FlightCommand cmd = node.tick(current, dt);
+        EXPECT_TRUE(cmd.enable);
+        EXPECT_NEAR(cmd.target_x, 0.5, 0.10);
+    }
+
+    // Local area (0.5, 0.0) is now also marked surveyed
+    EXPECT_TRUE(node.getNegativeSurveyTracker().isRegionSurveyed(0.5, 0.0));
+
+    // Ticks > 60: Goal-seek must now navigate to an UNSURVEYED sector,
+    // avoiding the already-surveyed spot at (2.0, 0.0)!
+    FlightCommand cmd_seek = node.tick(current, dt);
+    EXPECT_TRUE(cmd_seek.enable);
+
+    // Must NOT target the surveyed empty spot at (2.0, 0.0)
+    bool targeted_surveyed_spot = (std::abs(cmd_seek.target_x - 2.0) < 0.20 &&
+                                   std::abs(cmd_seek.target_y - 0.0) < 0.20);
+    EXPECT_FALSE(targeted_surveyed_spot);
+
+    // Target must be set to an unsurveyed flank or forward waypoint (e.g. Y != 0 or X != 2.0 with Y == 0)
+    EXPECT_TRUE(std::abs(cmd_seek.target_y) > 0.5 || cmd_seek.target_x > 2.5);
+}
+
