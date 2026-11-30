@@ -13,6 +13,7 @@
 #include "perception_coordinator.h"
 #include "safety_supervisor.h"
 #include "telemetry_bridge.h"
+#include "negative_survey_tracker.h"
 #include <thread>
 #include <atomic>
 #include <mutex>
@@ -29,6 +30,7 @@ public:
     PerceptionCoordinator perception;
     SafetySupervisor safety;
     TelemetryBridge telemetry_bridge;
+    NegativeSurveyTracker negative_tracker;
 
     // References to sequencer fields for seamless backward compatibility
     uint8_t& active_sequence_len;
@@ -149,6 +151,8 @@ public:
     const SafetySupervisor& getSafetySupervisor() const { return safety; }
     TelemetryBridge& getTelemetryBridge() { return telemetry_bridge; }
     const TelemetryBridge& getTelemetryBridge() const { return telemetry_bridge; }
+    NegativeSurveyTracker& getNegativeSurveyTracker() { return negative_tracker; }
+    const NegativeSurveyTracker& getNegativeSurveyTracker() const { return negative_tracker; }
 
     AutopilotNode();
     ~AutopilotNode();

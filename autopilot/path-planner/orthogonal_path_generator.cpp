@@ -158,11 +158,10 @@ bool OrthogonalPathGenerator::isOrthogonalTraversalCompleted(
                                      current_pose.y - path.exit_point.y,
                                      current_pose.z - path.exit_point.z);
 
-    // Completed when drone reaches or exceeds the exit standoff (s >= total_length - 0.10)
-    // or arrives within arrival_tolerance of exit point
+    // Completed when drone reaches or exceeds the exit standoff (s >= total_length - 0.10),
+    // arrives within arrival_tolerance of exit point, or exceeds timeout after clearing the gate plane.
     if ((traverse_ticks >= 6 && (s >= path.total_length - 0.10 || dist_to_exit < 0.20)) ||
-        (traverse_ticks > 50 && s >= path.standoff_dist + 0.20) ||
-        traverse_ticks > 80) {
+        (traverse_ticks > 50 && s >= path.standoff_dist + 0.20)) {
         return true;
     }
     return false;

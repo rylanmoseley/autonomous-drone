@@ -47,6 +47,7 @@ add_library(autopilot_core STATIC
     perception_coordinator.cpp
     safety_supervisor.cpp
     telemetry_bridge.cpp
+    negative_survey_tracker.cpp
     autopilot_node.cpp
 )
 if(TARGET generate_tag_map)
@@ -119,6 +120,13 @@ target_link_libraries(test_safety_supervisor PRIVATE
     autopilot_core
 )
 gtest_discover_tests(test_safety_supervisor)
+
+add_executable(test_negative_survey_tracker tests/test_negative_survey_tracker.cpp)
+target_link_libraries(test_negative_survey_tracker PRIVATE
+    GTest::gtest_main
+    autopilot_core
+)
+gtest_discover_tests(test_negative_survey_tracker)
 
 # Python Simulator Unit & Contract Tests
 if(Python3_FOUND)

@@ -74,7 +74,20 @@ The `PerceptionCoordinator` manages surveyed tag anchors and camera coordinate t
 
 ---
 
-## 4. Safety Supervisor ([`safety_supervisor.h`](../safety_supervisor.h))
+## 4. Negative Survey Tracker ([`negative_survey_tracker.h`](../negative_survey_tracker.h))
+
+The `NegativeSurveyTracker` reasons over negative information and manages spatial arena survey coverage:
+
+- **Camera Frustum Visibility Check**:
+  Calculates whether an expected gate position lies within the vehicle's unobstructed camera field of view ($0.5\text{ m} \le d \le 3.5\text{ m}$, $|\theta_h| \le 30^\circ$, $|\theta_v| \le 20^\circ$) without occlusion by closer gates.
+- **Hypothesis Invalidation via Negative Measurements**:
+  If an expected gate is in the unobstructed camera frustum but undetected across 10 consecutive vision packets, the hypothesis is confirmed absent, cleared from `GoalEstimator`, and the coordinates are recorded as a surveyed empty region.
+- **Surveyed Space Coverage in `GOAL_SEEK`**:
+  Maintains a record of surveyed vs. unsurveyed regions. When a goal is missing, the drone sweeps its initial vantage point and then actively navigates to unsurveyed candidate waypoints across the arena cage bounds, avoiding wasted searches in already surveyed empty space.
+
+---
+
+## 5. Safety Supervisor ([`safety_supervisor.h`](../safety_supervisor.h))
 
 The `SafetySupervisor` enforces continuous flight safety watchdogs:
 
