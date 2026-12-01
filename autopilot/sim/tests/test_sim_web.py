@@ -523,6 +523,24 @@ class TestResetSimulatorState(unittest.TestCase):
 
 
 class TestSpectatorMode(unittest.TestCase):
+    def test_websocket_reports_autopilot_connected_with_telemetry_only(self):
+        if sim_web.websockets is None or sim_web.serve is None:
+            self.skipTest("websockets package not installed")
+        import asyncio
+        import json
+        from unittest.mock import patch
+
+        async def check():
+            async with sim_web.serve(sim_web.handler, "127.0.0.1", 0) as server:
+                port = server.sockets[0].getsockname()[1]
+                async with sim_web.websockets.connect(f"ws://127.0.0.1:{port}/") as ws:
+                    state = json.loads(await asyncio.wait_for(ws.recv(), timeout=2))
+                    self.assertTrue(state["autopilot_connected"])
+
+        with patch.multiple(sim_web, latest_ui_status=None, last_cmd_time=0.0,
+                            last_cpp_autopilot_time=sim_web.time.time()):
+            asyncio.run(check())
+
     """Verify read-only spectator route, WebSocket state broadcasting, and mutation isolation."""
 
     def test_spectator_path_classification_and_http_serve(self):

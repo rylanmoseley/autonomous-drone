@@ -750,7 +750,11 @@
             }
         };
 
-        const IS_SPECTATOR = location.pathname.startsWith('/spectator')
+        const spectatorPage = /\/spectator(?:\.html)?\/?$/;
+        const simulationPath = location.pathname
+            .replace(/\/(?:spectator(?:\.html)?|index\.html)\/?$/, "/")
+            .replace(/\/?$/, "/");
+        const IS_SPECTATOR = spectatorPage.test(location.pathname)
             || new URLSearchParams(location.search).get('mode') === 'spectator'
             || new URLSearchParams(location.search).get('spectator') === '1';
 
@@ -1115,7 +1119,7 @@
 
         function connectWebSocket() {
             const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
-            const wsPath = IS_SPECTATOR ? "/ws/spectator" : "/";
+            const wsPath = IS_SPECTATOR ? `${simulationPath}ws/spectator` : simulationPath;
             const wsUrl = `${wsProtocol}//${location.host}${wsPath}`;
 
             try {

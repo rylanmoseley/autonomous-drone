@@ -1495,7 +1495,9 @@ async def handler(websocket):
                             {"shape": 3, "state": 0, "state_name": "SEARCHING", "x": 0.0, "y": 0.0, "z": 0.0, "variance": 0.0, "confidence": 0.0, "age": 0.0, "is_confident": False}
                         ]
 
-                    sim_state["autopilot_connected"] = ui_alive or (now - last_cmd_time < 1.5)
+                    sim_state["autopilot_connected"] = (
+                        ui_alive or (now - last_cpp_autopilot_time < 2.0) or (now - last_cmd_time < 1.5)
+                    )
                     sim_state["vision_connected"] = vision_alive
                     sim_state["read_only"] = spectator
                 await websocket.send(json.dumps(sim_state))
