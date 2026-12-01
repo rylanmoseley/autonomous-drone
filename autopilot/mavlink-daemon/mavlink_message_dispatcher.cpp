@@ -54,7 +54,7 @@ bool MavlinkMessageDispatcher::dispatchPacket(const uint8_t* buffer, size_t len)
 void MavlinkMessageDispatcher::dispatchTelemetryStruct(const Telemetry& telem) {
     std::lock_guard<std::mutex> lock(telem_mutex_);
     current_telemetry_ = telem;
-    last_telemetry_time_ = std::chrono::steady_clock::now();
+    last_position_time_ = last_telemetry_time_ = std::chrono::steady_clock::now();
     has_telemetry_ = true;
 }
 
@@ -65,7 +65,7 @@ void MavlinkMessageDispatcher::dispatchLocalPositionNed(const MavlinkLocalPositi
     current_telemetry_.current_pose.z = -pos.z; // Convert ArduPilot NED Down to internal NEU altitude!
     current_telemetry_.current_pose.timestamp = pos.time_boot_ms * 1e-3;
     current_telemetry_.current_pose.confidence = 1.0;
-    last_telemetry_time_ = std::chrono::steady_clock::now();
+    last_position_time_ = last_telemetry_time_ = std::chrono::steady_clock::now();
     has_telemetry_ = true;
 }
 
@@ -116,6 +116,12 @@ double MavlinkMessageDispatcher::getTimeSinceLastTelemetry() const {
     if (!has_telemetry_) return 999.0;
     auto now = std::chrono::steady_clock::now();
     return std::chrono::duration<double>(now - last_telemetry_time_).count();
+}
+
+double MavlinkMessageDispatcher::getTimeSinceLastPosition() const {
+    std::lock_guard<std::mutex> lock(telem_mutex_);
+    if (last_position_time_ == std::chrono::steady_clock::time_point{}) return 999.0;
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - last_position_time_).count();
 }
 
 bool MavlinkMessageDispatcher::hasVisionPositionEstimate() const {

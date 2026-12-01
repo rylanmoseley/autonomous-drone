@@ -43,6 +43,7 @@ void MissionStateMachine::handleDisarmCommand(bool force) {
 
 void MissionStateMachine::handleStartMissionCommand(bool in_air) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ == FlightState::FLIGHT_STATE_ESTOP_TRIPPED) return;
     is_armed_ = true;
     estop_active_ = false;
     if (in_air && state_ == FlightState::FLIGHT_STATE_HOVER_WAIT) {
@@ -69,7 +70,9 @@ void MissionStateMachine::handleResumeMissionCommand() {
 
 void MissionStateMachine::handleLandCommand() {
     std::lock_guard<std::mutex> lock(mutex_);
-    state_ = FlightState::FLIGHT_STATE_LANDING;
+    if (state_ != FlightState::FLIGHT_STATE_ESTOP_TRIPPED) {
+        state_ = FlightState::FLIGHT_STATE_LANDING;
+    }
 }
 
 void MissionStateMachine::handleEstopCommand() {

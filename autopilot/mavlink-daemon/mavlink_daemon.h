@@ -6,6 +6,7 @@
 #include "mavlink_message_dispatcher.h"
 #include "mavlink_network_channel.h"
 #include "mavlink_fcu_watchdog.h"
+#include <atomic>
 #include <string>
 
 class MavlinkDaemon {
@@ -19,6 +20,7 @@ public:
 
     Telemetry getTelemetry();
     double getTimeSinceLastTelemetry() const;
+    double getTimeSinceLastPosition() const;
     bool isFcuConnected(double timeout_s = 1.0) const;
     bool hasVisionPositionEstimate() const;
     MavlinkVisionPositionEstimate getLastVisionPositionEstimate() const;
@@ -36,5 +38,5 @@ public:
 private:
     MavlinkNetworkChannel channel_;
     MavlinkMessageDispatcher dispatcher_;
-    uint8_t tx_seq_{0};
+    std::atomic<uint8_t> tx_seq_{0};
 };
