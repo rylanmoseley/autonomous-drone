@@ -16,6 +16,7 @@ struct __attribute__((packed)) FlightCommand {
     double target_yaw;
     bool enable;
     bool estop;
+    bool idle{false}; // Leave FCU output alone while waiting in the armed state.
 };
 
 struct __attribute__((packed)) Telemetry {

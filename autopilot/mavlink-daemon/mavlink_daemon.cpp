@@ -21,6 +21,8 @@ void MavlinkDaemon::stop() {
 }
 
 void MavlinkDaemon::sendFlightCommand(const FlightCommand& cmd) {
+    if (cmd.idle && !cmd.estop) return;
+
     // 1. If E-Stop or disarmed, immediately issue MAVLink Msg #76 COMMAND_LONG emergency disarm
     if (cmd.estop || !cmd.enable) {
         uint8_t cmd_buffer[128];
@@ -96,6 +98,10 @@ uint32_t MavlinkDaemon::getVisionEstimateCount() const {
 
 double MavlinkDaemon::getTimeSinceLastTelemetry() const {
     return dispatcher_.getTimeSinceLastTelemetry();
+}
+
+double MavlinkDaemon::getTimeSinceLastPosition() const {
+    return dispatcher_.getTimeSinceLastPosition();
 }
 
 bool MavlinkDaemon::isFcuConnected(double timeout_s) const {

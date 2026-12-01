@@ -17,6 +17,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <optional>
 
 class AutopilotNode {
 public:
@@ -249,4 +250,8 @@ public:
         double& out_offset_x,
         double& out_offset_y);
     void updateApproachDirection(const Pose& target_pose);
+
+private:
+    FlightCommand tickLocked(const Pose& current_pose, double dt);
+    std::optional<std::chrono::steady_clock::time_point> terminal_hover_started_;
 };

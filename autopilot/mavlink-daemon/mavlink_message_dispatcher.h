@@ -22,6 +22,7 @@ public:
     std::chrono::steady_clock::time_point getLastTelemetryTime() const;
     bool hasTelemetry() const;
     double getTimeSinceLastTelemetry() const;
+    double getTimeSinceLastPosition() const;
 
     bool hasVisionPositionEstimate() const;
     MavlinkVisionPositionEstimate getLastVisionPositionEstimate() const;
@@ -32,6 +33,7 @@ public:
 private:
     Telemetry current_telemetry_{};
     std::chrono::steady_clock::time_point last_telemetry_time_{};
+    std::chrono::steady_clock::time_point last_position_time_{};
     bool has_telemetry_{false};
     mutable std::mutex telem_mutex_;
 

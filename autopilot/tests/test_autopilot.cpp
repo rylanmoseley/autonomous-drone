@@ -2,6 +2,11 @@
 #include "../autopilot_node.h"
 #include "generated_surveyed_tags.h"
 #include <cmath>
+#include <future>
+#include <iterator>
+#include <thread>
+#include <cerrno>
+#include <unistd.h>
 
 TEST(AutopilotTest, UninitializedFlightCommand) {
     AutopilotNode node;
@@ -1465,3 +1470,221 @@ TEST(AutopilotTest, GoalSeekDetoursAroundOtherGates) {
     }
 }
 
+
+namespace {
+
+constexpr double kControlPeriod = 0.05;
+const Pose kAirbornePose{0.3, -0.2, 1.0, 0.0, 0.0, 0.25, 0.0, 1.0};
+
+void sendOperatorCommand(AutopilotNode& node, uint8_t command) {
+    UICommandPacket packet{};
+    packet.msg_type = MSG_TYPE_UI_CMD;
+    packet.command = command;
+    node.handleCommand(packet);
+}
+
+void startAuditMission(AutopilotNode& node, uint8_t end_action,
+                       uint8_t target_shape = SHAPE_NONE, float hover_timeout = 0.0f) {
+    UICommandPacket packet{};
+    packet.msg_type = MSG_TYPE_UI_CMD;
+    packet.command = UI_CMD_START_MISSION;
+    packet.end_action = end_action;
+    packet.hover_timeout_s = hover_timeout;
+    if (target_shape != SHAPE_NONE) {
+        packet.sequence_length = 1;
+        packet.goal_sequence[0] = target_shape;
+    }
+    node.handleCommand(packet);
+    node.tick(kAirbornePose, kControlPeriod);
+}
+
+VisionPacket circleObservation() {
+    VisionPacket packet{};
+    packet.msg_type = MSG_TYPE_VISION;
+    packet.num_goals_reported = 1;
+    auto& goal = packet.goals[0];
+    goal.shape_type = SHAPE_CIRCLE;
+    goal.is_detected = 1;
+    goal.num_hypotheses = 1;
+    goal.hypotheses[0].position_cam = {0.0f, 0.0f, 1.82f};
+    goal.hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
+    goal.hypotheses[0].confidence = 0.95f;
+    return packet;
+}
+
+}  // namespace
+
+TEST(AutopilotAuditRegression, MissionCompletionKeepsFlightControlEnabled) {
+    for (const auto end_action : {MISSION_END_HOVER, MISSION_END_LAND}) {
+        SCOPED_TRACE(static_cast<int>(end_action));
+        AutopilotNode node;
+        startAuditMission(node, end_action);
+        ASSERT_EQ(node.getState(), FlightState::FLIGHT_STATE_PATH_FOLLOWING);
+
+        const auto command = node.tick(kAirbornePose, kControlPeriod);
+
+        EXPECT_EQ(node.getState(), end_action == MISSION_END_HOVER
+            ? FlightState::FLIGHT_STATE_HOVER_WAIT : FlightState::FLIGHT_STATE_LANDING);
+        EXPECT_TRUE(command.enable) << "A disabled command requests forced disarm";
+        EXPECT_FALSE(command.estop);
+        EXPECT_GT(command.target_z, 0.0);
+    }
+}
+
+TEST(AutopilotAuditRegression, LandRequestCannotOverrideEmergencyStop) {
+    AutopilotNode node;
+    startAuditMission(node, MISSION_END_HOVER, SHAPE_CIRCLE);
+    sendOperatorCommand(node, UI_CMD_ESTOP);
+    ASSERT_TRUE(node.tick(kAirbornePose, kControlPeriod).estop);
+
+    sendOperatorCommand(node, UI_CMD_LAND_NOW);
+    const auto command = node.tick(kAirbornePose, kControlPeriod);
+
+    EXPECT_EQ(node.getState(), FlightState::FLIGHT_STATE_ESTOP_TRIPPED);
+    EXPECT_TRUE(command.estop);
+    EXPECT_FALSE(command.enable);
+}
+
+TEST(AutopilotAuditRegression, VisionInvalidationWaitsForMissionStateLock) {
+    using namespace std::chrono_literals;
+    AutopilotNode node;
+    startAuditMission(node, MISSION_END_HOVER, SHAPE_CIRCLE);
+    node.handleVisionPacket(circleObservation(), 1.0);
+    TrackedGoal goal{};
+    ASSERT_TRUE(node.getEstimator().getLastKnownEstimate(SHAPE_CIRCLE, goal));
+
+    VisionPacket empty_frame{};
+    empty_frame.msg_type = MSG_TYPE_VISION;
+    std::unique_lock<std::mutex> mission_lock(node.cmd_mutex);
+    std::promise<void> worker_started;
+    auto started = worker_started.get_future();
+    auto vision = std::async(std::launch::async, [&] {
+        worker_started.set_value();
+        for (int frame = 0; frame < 15; ++frame) {
+            node.handleVisionPacket(empty_frame, 1.1 + frame * kControlPeriod);
+        }
+    });
+    started.wait();
+    const auto result_while_locked = vision.wait_for(100ms);
+    const auto state_while_locked = node.getState();
+    mission_lock.unlock();
+    vision.get();
+
+    EXPECT_EQ(result_while_locked, std::future_status::timeout);
+    EXPECT_EQ(state_while_locked, FlightState::FLIGHT_STATE_PATH_FOLLOWING);
+    EXPECT_EQ(node.getState(), FlightState::FLIGHT_STATE_GOAL_SEEK);
+}
+
+TEST(AutopilotAuditRegression, FcuWatchdogTripsWhenPositionStopsDespiteOtherTraffic) {
+    using namespace std::chrono_literals;
+    AutopilotNode node;
+    auto& dispatcher = node.fcu.getDispatcher();
+    MavlinkLocalPositionNed position{};
+    position.z = -1.0f;
+    dispatcher.dispatchLocalPositionNed(position);
+    node.enableFcuWatchdog(true, 0.1);
+    startAuditMission(node, MISSION_END_HOVER, SHAPE_CIRCLE);
+    ASSERT_EQ(node.getState(), FlightState::FLIGHT_STATE_PATH_FOLLOWING);
+
+    std::this_thread::sleep_for(120ms);
+    dispatcher.dispatchAttitude(MavlinkAttitude{});
+    MavlinkHeartbeat heartbeat{};
+    heartbeat.mavlink_version = 3;
+    uint8_t bytes[128]{};
+    const auto size = mavlink_encode_packet(
+        bytes, sizeof(bytes), 1, 1, 1, MAVLINK_MSG_ID_HEARTBEAT,
+        MAVLINK_CRC_EXTRA_HEARTBEAT, &heartbeat, sizeof(heartbeat));
+    ASSERT_GT(size, 0u);
+    ASSERT_TRUE(dispatcher.dispatchPacket(bytes, size));
+
+    EXPECT_TRUE(node.tick(dispatcher.getTelemetry().current_pose, kControlPeriod).estop);
+}
+
+TEST(AutopilotAuditRegression, VisionGoalCountMustFitPacketCapacity) {
+    AutopilotNode node;
+    startAuditMission(node, MISSION_END_HOVER, SHAPE_CIRCLE);
+    auto frame = circleObservation();
+    frame.num_goals_reported = std::size(frame.goals) + 1;
+
+    node.handleVisionPacket(frame, 1.0);
+
+    TrackedGoal goal{};
+    EXPECT_FALSE(node.getEstimator().getLastKnownEstimate(SHAPE_CIRCLE, goal))
+        << "An invalid goal count must reject the frame before any goals are applied";
+}
+
+TEST(AutopilotAuditRegression, ArmedStateDoesNotRequestDisarm) {
+    AutopilotNode node;
+    struct Socket {
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        ~Socket() { if (fd >= 0) close(fd); }
+    } receiver;
+    ASSERT_GE(receiver.fd, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(node.fcu.getChannel().getRemotePort());
+    ASSERT_EQ(bind(receiver.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+    const timeval timeout{0, 100000};
+    ASSERT_EQ(setsockopt(receiver.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
+    ASSERT_TRUE(node.fcu.getChannel().openChannel());
+
+    sendOperatorCommand(node, UI_CMD_ARM);
+    ASSERT_EQ(node.getState(), FlightState::FLIGHT_STATE_ARMED);
+    node.fcu.sendFlightCommand(node.tick(Pose{}, kControlPeriod));
+
+    uint8_t bytes[256]{};
+    for (;;) {
+        const auto size = recv(receiver.fd, bytes, sizeof(bytes), 0);
+        if (size < 0) {
+            EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+            break;
+        }
+        uint32_t id = 0;
+        const uint8_t* payload = nullptr;
+        uint8_t payload_size = 0;
+        ASSERT_TRUE(MavlinkPacketCodec::verifyAndExtract(bytes, size, id, payload, payload_size));
+        if (id == MAVLINK_MSG_ID_COMMAND_LONG) {
+            ASSERT_GE(payload_size, sizeof(MavlinkCommandLong) - 3);
+            MavlinkCommandLong command{};
+            std::memcpy(&command, payload, std::min<size_t>(payload_size, sizeof(command)));
+            EXPECT_FALSE(command.command == MAV_CMD_COMPONENT_ARM_DISARM && command.param1 == 0.0f)
+                << "The flight controller received a disarm command after ARM";
+        }
+    }
+}
+
+TEST(AutopilotAuditRegression, SecondPauseHoldsTheLatestPosition) {
+    AutopilotNode node;
+    startAuditMission(node, MISSION_END_HOVER, SHAPE_CIRCLE);
+    sendOperatorCommand(node, UI_CMD_PAUSE_MISSION);
+    const auto first_hold = node.tick(kAirbornePose, kControlPeriod);
+    ASSERT_DOUBLE_EQ(first_hold.target_x, kAirbornePose.x);
+    sendOperatorCommand(node, UI_CMD_RESUME_MISSION);
+
+    Pose moved = kAirbornePose;
+    moved.x += 0.7;
+    moved.y += 0.3;
+    node.tick(moved, kControlPeriod);
+    sendOperatorCommand(node, UI_CMD_PAUSE_MISSION);
+    const auto second_hold = node.tick(moved, kControlPeriod);
+
+    ASSERT_EQ(node.getState(), FlightState::FLIGHT_STATE_HOVER_WAIT);
+    EXPECT_DOUBLE_EQ(second_hold.target_x, moved.x);
+    EXPECT_DOUBLE_EQ(second_hold.target_y, moved.y);
+}
+
+TEST(AutopilotAuditRegression, TerminalHoverTimeoutTransitionsToLanding) {
+    using namespace std::chrono_literals;
+    AutopilotNode node;
+    startAuditMission(node, MISSION_END_HOVER, SHAPE_NONE, 0.05f);
+    node.tick(kAirbornePose, kControlPeriod);
+    ASSERT_EQ(node.getState(), FlightState::FLIGHT_STATE_HOVER_WAIT);
+
+    std::this_thread::sleep_for(60ms);
+    for (int tick = 0; tick < 3; ++tick) {
+        node.tick(kAirbornePose, kControlPeriod);
+    }
+
+    EXPECT_EQ(node.getState(), FlightState::FLIGHT_STATE_LANDING);
+}

@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <cstring>
+#include <iterator>
 #include <set>
 
 namespace {
@@ -133,10 +134,10 @@ void AutopilotNode::start() {
 
 void AutopilotNode::stop() {
     running = false;
-    fcu.stop();
     if (loop_thread.joinable()) loop_thread.join();
     if (ui_thread.joinable()) ui_thread.join();
     if (vision_thread.joinable()) vision_thread.join();
+    fcu.stop();
     telemetry_bridge.closeSockets();
     ui_sock = -1;
     vision_sock = -1;
@@ -145,6 +146,7 @@ void AutopilotNode::stop() {
 
 void AutopilotNode::handleUICommand(const UICommandPacket& pkt, const struct sockaddr_in& from, socklen_t from_len) {
     std::lock_guard<std::mutex> lock(cmd_mutex);
+    uint8_t ack_result = 0;
     switch (pkt.command) {
         case UI_CMD_ARM:
             state_machine.handleArmCommand();
@@ -164,6 +166,7 @@ void AutopilotNode::handleUICommand(const UICommandPacket& pkt, const struct soc
             state = state_machine.getState();
             if (!state_machine.isArmed()) {
                 sequencer.reset();
+                terminal_hover_started_.reset();
                 estimator.reset();
                 negative_tracker.reset();
                 planner.reset();
@@ -174,10 +177,15 @@ void AutopilotNode::handleUICommand(const UICommandPacket& pkt, const struct soc
             Pose cur_p = getCurrentPose();
             bool in_air = (cur_p.z > 0.4);
             state_machine.handleStartMissionCommand(in_air);
+            state = state_machine.getState();
+            if (state == FlightState::FLIGHT_STATE_ESTOP_TRIPPED) {
+                ack_result = 1;
+                break;
+            }
             is_armed = 1;
             estop_active = 0;
-            state = state_machine.getState();
             sequencer.startMission(pkt, cur_p);
+            terminal_hover_started_.reset();
             negative_tracker.reset();
             planner.reset();
             break;
@@ -185,6 +193,7 @@ void AutopilotNode::handleUICommand(const UICommandPacket& pkt, const struct soc
         case UI_CMD_SET_SEQUENCE: {
             Pose cur_p = getCurrentPose();
             sequencer.updateSequence(pkt, cur_p);
+            terminal_hover_started_.reset();
             negative_tracker.reset();
             if (is_armed && (state == FlightState::FLIGHT_STATE_HOVER_WAIT ||
                              state == FlightState::FLIGHT_STATE_PATH_FOLLOWING ||
@@ -198,17 +207,28 @@ void AutopilotNode::handleUICommand(const UICommandPacket& pkt, const struct soc
         case UI_CMD_SET_CONSTRAINTS:
             sequencer.setConstraints(pkt.use_tube_constraint, pkt.tube_rail_y, pkt.tube_rail_z);
             break;
-        case UI_CMD_PAUSE_MISSION:
+        case UI_CMD_PAUSE_MISSION: {
+            const auto previous_state = state.load();
             state_machine.handlePauseMissionCommand();
             state = state_machine.getState();
+            if (previous_state != FlightState::FLIGHT_STATE_HOVER_WAIT &&
+                state == FlightState::FLIGHT_STATE_HOVER_WAIT) {
+                has_hover_pose_ = false;
+                terminal_hover_started_.reset();
+            }
             break;
+        }
         case UI_CMD_RESUME_MISSION:
             state_machine.handleResumeMissionCommand();
             state = state_machine.getState();
+            if (state == FlightState::FLIGHT_STATE_PATH_FOLLOWING) {
+                terminal_hover_started_.reset();
+            }
             break;
         case UI_CMD_LAND_NOW:
             state_machine.handleLandCommand();
             state = state_machine.getState();
+            if (state != FlightState::FLIGHT_STATE_LANDING) ack_result = 1;
             break;
         case UI_CMD_ESTOP:
             state_machine.handleEstopCommand();
@@ -238,7 +258,7 @@ void AutopilotNode::handleUICommand(const UICommandPacket& pkt, const struct soc
     status.battery_remaining = 90.0f;
     status.active_error_flags = 0;
     status.last_acked_cmd_id = pkt.command_id;
-    status.cmd_ack_result = 0;
+    status.cmd_ack_result = ack_result;
 
     telemetry_bridge.sendUIStatus(from, from_len, status);
 }
@@ -265,6 +285,12 @@ void AutopilotNode::ui_loop() {
 }
 
 void AutopilotNode::handleVisionPacket(const VisionPacket& pkt, double current_time) {
+    if (pkt.num_goals_reported > std::size(pkt.goals) ||
+        pkt.num_tags_detected > std::size(pkt.tags)) {
+        return;
+    }
+
+    std::unique_lock<std::mutex> lock(cmd_mutex);
     Pose cur = getCurrentPose();
     if (cur.z == 0.0 && cur.x == 0.0 && cur.y == 0.0) {
         cur = fcu.getTelemetry().current_pose;
@@ -359,6 +385,7 @@ void AutopilotNode::handleVisionPacket(const VisionPacket& pkt, double current_t
         }
     }
 
+    lock.unlock();
     safety.recordVisionPacket();
     perception.processTagForwarding(pkt, current_time, fcu);
 }
@@ -426,19 +453,40 @@ void AutopilotNode::updateApproachDirection(const Pose& target_pose) {
 }
 
 FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
+    std::lock_guard<std::mutex> lock(cmd_mutex);
+    return tickLocked(current_pose, dt);
+}
+
+FlightCommand AutopilotNode::tickLocked(const Pose& current_pose, double dt) {
     updateTelemetry(current_pose);
     FlightCommand cmd = {};
-    cmd.enable = false;
-    cmd.estop = false;
 
     // Safety watchdog evaluation
-    if (safety.shouldTripEstop(state, fcu.getTimeSinceLastTelemetry())) {
+    if (safety.shouldTripEstop(state, fcu.getTimeSinceLastPosition())) {
         state_machine.handleEstopCommand();
         estop_active = 1;
         state = state_machine.getState();
     }
 
-    std::lock_guard<std::mutex> lock(cmd_mutex);
+    // Resolve terminal transitions before choosing this tick's flight command.
+    if ((state == FlightState::FLIGHT_STATE_PATH_FOLLOWING ||
+         state == FlightState::FLIGHT_STATE_GOAL_SEEK) && sequencer.isSequenceComplete()) {
+        if (sequencer.configured_end_action == MISSION_END_LAND) {
+            state_machine.handleLandCommand();
+        } else {
+            state_machine.handlePauseMissionCommand();
+            has_hover_pose_ = false;
+            terminal_hover_started_ = std::chrono::steady_clock::now();
+        }
+        state = state_machine.getState();
+    }
+    if (state == FlightState::FLIGHT_STATE_HOVER_WAIT && terminal_hover_started_ &&
+        hover_timeout_s > 0.0f &&
+        std::chrono::steady_clock::now() - *terminal_hover_started_ >= std::chrono::duration<double>(hover_timeout_s)) {
+        state_machine.handleLandCommand();
+        state = state_machine.getState();
+        terminal_hover_started_.reset();
+    }
 
     switch(state) {
         case FlightState::FLIGHT_STATE_ESTOP_TRIPPED:
@@ -463,8 +511,8 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
         }
 
         case FlightState::FLIGHT_STATE_PATH_FOLLOWING:
-        case FlightState::FLIGHT_STATE_GOAL_SEEK: {
-            if (!sequencer.isSequenceComplete()) {
+        case FlightState::FLIGHT_STATE_GOAL_SEEK:
+            {
                 uint8_t target_shape = sequencer.getCurrentTargetShape();
                 double current_time = std::chrono::duration<double>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -769,18 +817,8 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                     planner.plan(current_pose, {cmd.target_x, cmd.target_y, cmd.target_z, 0, 0, cmd.target_yaw, 0, 1.0}, dt);
                     return cmd;
                 }
-            } else {
-                if (sequencer.configured_end_action == MISSION_END_LAND) {
-                    state_machine.handleLandCommand();
-                } else {
-                    state_machine.handlePauseMissionCommand();
-                    hover_pose_ = current_pose;
-                    has_hover_pose_ = true;
-                }
-                state = state_machine.getState();
+                break;
             }
-            break;
-        }
 
         case FlightState::FLIGHT_STATE_HOVER_WAIT: {
             cmd.enable = true;
@@ -806,15 +844,18 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
             planner.plan(current_pose, land_target, dt);
             if (touchdown) {
                 state_machine.setState(FlightState::FLIGHT_STATE_ROTOR_STOPPED);
+                state_machine.setArmed(false);
                 state = state_machine.getState();
                 is_armed = 0;
             }
             break;
         }
 
+        case FlightState::FLIGHT_STATE_ARMED:
+            cmd.idle = true;
+            [[fallthrough]];
         case FlightState::FLIGHT_STATE_ROTOR_STOPPED:
         case FlightState::FLIGHT_STATE_STANDBY_DISARM:
-        case FlightState::FLIGHT_STATE_ARMED:
         default:
             cmd.enable = false;
             cmd.estop = false;
@@ -838,8 +879,12 @@ void AutopilotNode::run() {
         if (dt > 0.1) dt = 0.1;
 
         Telemetry telem = fcu.getTelemetry();
-        FlightCommand cmd = tick(telem.current_pose, dt);
-        fcu.sendFlightCommand(cmd);
+        FlightCommand cmd{};
+        {
+            std::lock_guard<std::mutex> lock(cmd_mutex);
+            cmd = tickLocked(telem.current_pose, dt);
+            fcu.sendFlightCommand(cmd);
+        }
 
         // Publish TelemetryPacket
         TelemetryPacket telem_pkt = {};
@@ -861,17 +906,20 @@ void AutopilotNode::run() {
 
         telemetry_bridge.sendTelemetry(telem_pkt);
 
-        logger.log("state", static_cast<int>(state));
-        logger.log("seq_idx", static_cast<int>(sequencer.current_seq_index));
-        logger.log("target_shape", static_cast<int>(sequencer.getCurrentTargetShape()));
-        logger.log("goal_phase", sequencer.goal_phase);
-        logger.log("seek_ticks", sequencer.seek_ticks);
-        logger.log("standoff_ticks", sequencer.standoff_ticks);
-        logger.log("align_ticks", sequencer.align_ticks);
-        logger.log("traverse_ticks", sequencer.traverse_ticks);
-        logger.log("has_active_target", has_active_target ? 1 : 0);
-        logger.log("approach_dx", approach_dx);
-        logger.log("approach_dy", approach_dy);
+        {
+            std::lock_guard<std::mutex> lock(cmd_mutex);
+            logger.log("state", static_cast<int>(state));
+            logger.log("seq_idx", static_cast<int>(sequencer.current_seq_index));
+            logger.log("target_shape", static_cast<int>(sequencer.getCurrentTargetShape()));
+            logger.log("goal_phase", sequencer.goal_phase);
+            logger.log("seek_ticks", sequencer.seek_ticks);
+            logger.log("standoff_ticks", sequencer.standoff_ticks);
+            logger.log("align_ticks", sequencer.align_ticks);
+            logger.log("traverse_ticks", sequencer.traverse_ticks);
+            logger.log("has_active_target", has_active_target ? 1 : 0);
+            logger.log("approach_dx", approach_dx);
+            logger.log("approach_dy", approach_dy);
+        }
         logger.log("cmd_tx", cmd.target_x);
         logger.log("cmd_ty", cmd.target_y);
         logger.log("cmd_tz", cmd.target_z);
