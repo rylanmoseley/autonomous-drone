@@ -45,3 +45,4 @@ Thumbs.db
 *.swo
 *~
 __pycache__/
+autopilot/sim/logs/

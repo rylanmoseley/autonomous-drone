@@ -1,208 +1,875 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <title>Autonomous Drone Autopilot Simulator</title>
+    <meta charset="UTF-8">
+    <title>HEXAGON Autopilot Simulator</title>
     <style>
-        body { margin: 0; display: flex; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1a1a1a; color: #333; }
-        #canvas-container { flex: 1; height: 100vh; position: relative; }
-        #sidebar { width: 380px; padding: 15px; background: #f4f6f9; height: 100vh; overflow-y: auto; box-sizing: border-box; }
-        .panel { margin-bottom: 15px; background: white; padding: 14px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
-        .panel h3 { margin-top: 0; margin-bottom: 10px; font-size: 15px; border-bottom: 1px solid #eee; padding-bottom: 5px; color: #2c3e50; }
-        button { width: 100%; padding: 8px; margin-top: 8px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; }
-        button:hover { background: #0056b3; }
-        .slider-group { margin-bottom: 8px; }
-        .slider-group label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 2px; }
-        .slider-group input[type="range"] { width: 100%; }
-        .metrics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 5px; }
-        .metric-card { background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; padding: 8px; text-align: center; }
-        .metric-val { font-size: 16px; font-weight: bold; color: #007bff; margin-top: 2px; }
-        .metric-lbl { font-size: 11px; color: #6c757d; }
-        .shape-row { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid #eee; }
-        .shape-inputs { display: flex; gap: 4px; margin-top: 4px; }
-        .shape-inputs input { width: 45px; }
-        select { width: 100%; padding: 5px; margin-bottom: 5px; }
-        #pip-container { position: absolute; bottom: 20px; right: 20px; width: 320px; height: 240px; border: 2px solid #555; z-index: 10; background: black; border-radius: 6px; overflow: hidden; }
+        :root {
+            --bg-dark: #0b1120;
+            --bg-panel: #111827;
+            --bg-card: #1e293b;
+            --border: #334155;
+            --text-main: #f1f5f9;
+            --text-muted: #94a3b8;
+            --accent: #38bdf8;
+            --green: #22c55e;
+            --amber: #f59e0b;
+            --red: #ef4444;
+            --purple: #a855f7;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: var(--bg-dark);
+            color: var(--text-main);
+        }
+
+        /* Sidebar */
+        #sidebar {
+            width: 368px;
+            min-width: 340px;
+            height: 100vh;
+            overflow-y: auto;
+            padding: 12px;
+            background: var(--bg-dark);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        #sidebar::-webkit-scrollbar { width: 6px; }
+        #sidebar::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+
+        .header-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 4px 2px;
+        }
+        .header-title {
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: 0.3px;
+            color: #f8fafc;
+        }
+        .header-sub {
+            font-size: 10px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+        }
+        .conn-pills {
+            display: flex;
+            gap: 5px;
+        }
+        .conn-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 7px;
+            border-radius: 999px;
+            font-size: 10px;
+            font-weight: 600;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            color: var(--text-muted);
+        }
+        .conn-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: #64748b;
+        }
+        .conn-pill.ok { color: #bbf7d0; border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.12); }
+        .conn-pill.ok .conn-dot { background: var(--green); box-shadow: 0 0 6px var(--green); }
+        .conn-pill.err { color: #fecaca; border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.12); }
+        .conn-pill.err .conn-dot { background: var(--red); }
+
+        .panel {
+            background: var(--bg-panel);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 11px 12px;
+        }
+        .panel-title {
+            margin: 0 0 8px 0;
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.7px;
+            color: var(--text-muted);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        /* Status Banner */
+        #mission-status-box {
+            font-size: 12px;
+            font-weight: 700;
+            padding: 8px 10px;
+            border-radius: 7px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            text-align: center;
+            margin-bottom: 8px;
+            transition: all 0.15s ease;
+        }
+
+        /* Sequence Progress Steps */
+        .seq-progress {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            margin-bottom: 10px;
+        }
+        .seq-step {
+            padding: 5px 6px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 600;
+            text-align: center;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            color: var(--text-muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .seq-step.done {
+            background: rgba(34, 197, 94, 0.16);
+            border-color: rgba(34, 197, 94, 0.5);
+            color: #86efac;
+        }
+        .seq-step.active {
+            background: rgba(56, 189, 248, 0.18);
+            border-color: var(--accent);
+            color: #e0f2fe;
+            box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+        }
+
+        /* Preset Grid */
+        .preset-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+            margin-bottom: 10px;
+        }
+        .preset-btn {
+            padding: 6px 8px;
+            font-size: 11px;
+            font-weight: 600;
+            background: var(--bg-card);
+            color: #cbd5e1;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            cursor: pointer;
+            text-align: left;
+            transition: all 0.12s;
+        }
+        .preset-btn:hover { border-color: var(--accent); color: #fff; background: #263348; }
+        .preset-btn.active { border-color: var(--accent); background: rgba(56,189,248,0.14); color: #fff; }
+        .preset-sub { display: block; font-size: 9.5px; font-weight: 400; color: var(--text-muted); margin-top: 1px; }
+
+        /* Form Inputs & Selects */
+        .seq-row {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 5px;
+            margin-bottom: 8px;
+        }
+        .field-lbl { display: block; font-size: 9.5px; color: var(--text-muted); margin-bottom: 2px; }
+        select, input[type="number"] {
+            width: 100%;
+            padding: 5px 6px;
+            font-size: 11px;
+            background: var(--bg-card);
+            color: var(--text-main);
+            border: 1px solid var(--border);
+            border-radius: 5px;
+            outline: none;
+        }
+        select:focus, input[type="number"]:focus { border-color: var(--accent); }
+
+        /* Action Buttons */
+        .btn-row {
+            display: grid;
+            grid-template-columns: 1.5fr 0.85fr 0.85fr;
+            gap: 6px;
+        }
+        .btn {
+            padding: 8px 10px;
+            border: none;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            color: white;
+            transition: filter 0.12s, transform 0.08s;
+        }
+        .btn:hover { filter: brightness(1.08); }
+        .btn:active { transform: translateY(1px); }
+        .btn-start { background: #16a34a; }
+        .btn-reset { background: #475569; }
+        .btn-estop { background: #dc2626; }
+        .btn-secondary {
+            width: 100%;
+            margin-top: 6px;
+            padding: 6px 10px;
+            background: #2563eb;
+            font-size: 11px;
+        }
+        .btn-land {
+            width: 100%;
+            margin-top: 6px;
+            padding: 6px 10px;
+            background: #0284c7;
+            font-size: 11px;
+            display: none;
+        }
+
+        /* Metrics Grid */
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }
+        .metric-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 6px 6px;
+            text-align: center;
+        }
+        .metric-lbl { font-size: 9.5px; color: var(--text-muted); }
+        .metric-val { font-size: 12.5px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+        /* Estimator Cards */
+        .est-row {
+            margin-bottom: 6px;
+            padding: 6px 8px;
+            border-radius: 6px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            font-size: 11px;
+        }
+        .est-row:last-child { margin-bottom: 0; }
+        .est-top { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 3px; }
+        .est-badge {
+            font-size: 9.5px;
+            padding: 1px 6px;
+            border-radius: 999px;
+            font-weight: 700;
+        }
+        .est-bar-bg { height: 3px; background: #0f172a; border-radius: 2px; overflow: hidden; margin-bottom: 3px; }
+        .est-bar-fill { height: 100%; transition: width 0.15s; }
+        .est-meta { display: flex; justify-content: space-between; font-family: ui-monospace, monospace; font-size: 10px; color: var(--text-muted); }
+
+        /* Collapsible Sections */
+        details.panel { padding: 0; overflow: hidden; }
+        details.panel summary {
+            list-style: none;
+            cursor: pointer;
+            padding: 10px 12px;
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.7px;
+            color: var(--text-muted);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            user-select: none;
+        }
+        details.panel summary:hover { color: var(--text-main); background: rgba(255,255,255,0.02); }
+        details.panel summary::after { content: "▸"; font-size: 12px; transition: transform 0.15s; }
+        details[open].panel summary::after { transform: rotate(90deg); }
+        .details-body { padding: 4px 12px 12px 12px; border-top: 1px solid var(--border); }
+
+        .slider-group { margin-bottom: 7px; }
+        .slider-group label { display: flex; justify-content: space-between; font-size: 11px; color: #cbd5e1; margin-bottom: 2px; }
+        .slider-group input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
+        .check-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; margin: 6px 0 8px 0; cursor: pointer; }
+
+        .shape-row { padding: 6px 0; border-bottom: 1px solid #1e293b; }
+        .shape-row:last-child { border-bottom: none; }
+        .shape-head { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; font-weight: 600; margin-bottom: 4px; }
+        .shape-inputs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+        .shape-inputs span { font-size: 9.5px; color: var(--text-muted); display: block; margin-bottom: 1px; }
+
+        /* Viewport */
+        #viewport-wrap {
+            flex: 1;
+            position: relative;
+            height: 100vh;
+            overflow: hidden;
+            background: #0d1321;
+        }
+        #canvas-container { width: 100%; height: 100%; }
+
+        /* Floating Viewport Toolbar */
+        #view-toolbar {
+            position: absolute;
+            top: 14px;
+            left: 14px;
+            z-index: 12;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            background: rgba(15, 23, 42, 0.82);
+            backdrop-filter: blur(8px);
+            border: 1px solid var(--border);
+            padding: 6px 8px;
+            border-radius: 8px;
+        }
+        .tool-group { display: flex; gap: 4px; align-items: center; }
+        .tool-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+        .tool-btn {
+            padding: 4px 8px;
+            font-size: 11px;
+            font-weight: 600;
+            background: transparent;
+            color: #cbd5e1;
+            border: 1px solid transparent;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+        .tool-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+        .tool-btn.active { background: rgba(56,189,248,0.2); border-color: rgba(56,189,248,0.6); color: #e0f2fe; }
+
+        /* Legend Pill */
+        #legend-bar {
+            position: absolute;
+            bottom: 16px;
+            left: 14px;
+            z-index: 12;
+            display: flex;
+            gap: 12px;
+            padding: 6px 10px;
+            border-radius: 8px;
+            font-size: 11px;
+            color: #cbd5e1;
+            background: rgba(15, 23, 42, 0.82);
+            backdrop-filter: blur(8px);
+            border: 1px solid var(--border);
+        }
+        #legend-bar span { display: inline-flex; align-items: center; gap: 5px; }
+        .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+        /* FPV PiP */
+        #pip-container {
+            position: absolute;
+            bottom: 16px;
+            right: 16px;
+            width: 320px;
+            height: 240px;
+            border: 1px solid #475569;
+            z-index: 12;
+            background: #000;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+        }
+        #pip-container.minimized { width: 110px; height: 30px; }
+        #pip-container.minimized #pip-three,
+        #pip-container.minimized #pip-overlay { display: none; }
         #pip-overlay { position: absolute; top: 0; left: 0; pointer-events: none; }
-        .legend { display: flex; gap: 10px; font-size: 11px; margin-top: 8px; }
-        .legend span { display: inline-flex; align-items: center; gap: 4px; }
-        .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+        #pip-toggle-btn {
+            position: absolute;
+            top: 4px;
+            right: 4px;
+            z-index: 15;
+            padding: 2px 7px;
+            font-size: 10px;
+            font-weight: 700;
+            background: rgba(15,23,42,0.75);
+            color: #cbd5e1;
+            border: 1px solid #475569;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        #pip-toggle-btn:hover { color: #fff; border-color: var(--accent); }
+
+        /* Crash Notification Overlay */
+        #crash-banner {
+            display: none;
+            position: absolute;
+            top: 66px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            background: rgba(127, 29, 29, 0.94);
+            backdrop-filter: blur(8px);
+            border: 1.5px solid #ef4444;
+            border-radius: 10px;
+            padding: 12px 16px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+            color: #fef2f2;
+            align-items: center;
+            gap: 14px;
+            max-width: 540px;
+        }
+        #crash-banner.visible { display: flex; }
+        .crash-banner-title { font-size: 13px; font-weight: 800; letter-spacing: 0.4px; color: #fecaca; }
+        .crash-banner-detail { font-size: 11.5px; color: #fee2e2; margin-top: 2px; font-family: monospace; }
+        .crash-banner-actions { display: flex; gap: 8px; margin-left: auto; flex-shrink: 0; }
+
+        .mode-link {
+            font-size: 10px;
+            font-weight: 700;
+            color: var(--accent);
+            text-decoration: none;
+            padding: 2px 7px;
+            border-radius: 999px;
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            background: rgba(56, 189, 248, 0.08);
+            white-space: nowrap;
+        }
+        .mode-link:hover { background: rgba(56, 189, 248, 0.18); }
+        .spectator-badge {
+            display: none;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+            padding: 3px 8px;
+            border-radius: 999px;
+            background: rgba(56, 189, 248, 0.16);
+            border: 1px solid rgba(56, 189, 248, 0.5);
+            color: #7dd3fc;
+        }
+        body.spectator-mode .spectator-badge { display: inline-block; }
+        body.spectator-mode .spectator-edit-only { display: none !important; }
+        body.spectator-mode .preset-btn { cursor: default; pointer-events: none; opacity: 0.78; }
+        body.spectator-mode .preset-btn.active { opacity: 1.0; }
+        body.spectator-mode #sidebar input:disabled,
+        body.spectator-mode #sidebar select:disabled { opacity: 0.82; cursor: default; }
     </style>
 </head>
 <body>
     <div id="sidebar">
-        <h2 style="margin-top: 0; color: #1e3c72; font-size: 20px;">Autopilot Simulator</h2>
-        
-        <!-- Live Tracking Error Metrics -->
+        <div class="header-bar">
+            <div>
+                <div class="header-title">HEXAGON Autopilot</div>
+                <div class="header-sub" id="header-sub">Closed-Loop SIL Simulator</div>
+                <span class="spectator-badge" id="spectator-badge">READ-ONLY SPECTATOR</span>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:flex-end; gap:5px;">
+                <div class="conn-pills">
+                    <span class="conn-pill err" id="pill-ws"><span class="conn-dot"></span>WS</span>
+                    <span class="conn-pill" id="pill-ap"><span class="conn-dot"></span>AP</span>
+                    <span class="conn-pill" id="pill-vis"><span class="conn-dot"></span>VIS</span>
+                </div>
+                <a class="mode-link" id="mode-switch-link" href="/spectator" target="_blank" rel="noopener">Spectator &#8599;</a>
+            </div>
+        </div>
+
+        <!-- Primary Mission Control -->
         <div class="panel">
-            <h3>Closed-Loop Tracking Metrics</h3>
+            <div class="panel-title">
+                <span>Mission Control</span>
+                <span id="mission-timer" style="font-family: monospace; color: var(--accent);">0.0 s</span>
+            </div>
+
+            <div id="mission-status-box">STANDBY &bull; Ready for Takeoff</div>
+
+            <div class="seq-progress" id="seq-progress">
+                <div class="seq-step" id="step-0">1. Circle</div>
+                <div class="seq-step" id="step-1">2. Triangle</div>
+                <div class="seq-step" id="step-2">3. Square</div>
+            </div>
+
+            <div class="panel-title" style="margin-bottom: 5px;">Demo Scenarios</div>
+            <div class="preset-grid">
+                <button class="preset-btn active" id="preset-slalom" onclick="applyPreset('slalom')">
+                    Side-by-Side Slalom
+                    <span class="preset-sub">+X / -X / +X passes</span>
+                </button>
+                <button class="preset-btn" id="preset-corridor" onclick="applyPreset('corridor')">
+                    Forward Corridor
+                    <span class="preset-sub">Staggered X=1.2..3.6m</span>
+                </button>
+                <button class="preset-btn" id="preset-yawed" onclick="applyPreset('yawed')">
+                    Yawed Gates
+                    <span class="preset-sub">0° / +30° / -25° alignment</span>
+                </button>
+                <button class="preset-btn" id="preset-drift" onclick="applyPreset('drift')">
+                    Wind + AprilTags
+                    <span class="preset-sub">Drift &amp; fiducial fixes</span>
+                </button>
+            </div>
+
+            <div class="seq-row">
+                <div>
+                    <span class="field-lbl">Step 1</span>
+                    <select id="seq-1" onchange="updateSequenceLabels(); sendMissionConfig();">
+                        <option value="circle" selected>Circle</option>
+                        <option value="triangle">Triangle</option>
+                        <option value="square">Square</option>
+                    </select>
+                </div>
+                <div>
+                    <span class="field-lbl">Step 2</span>
+                    <select id="seq-2" onchange="updateSequenceLabels(); sendMissionConfig();">
+                        <option value="circle">Circle</option>
+                        <option value="triangle" selected>Triangle</option>
+                        <option value="square">Square</option>
+                    </select>
+                </div>
+                <div>
+                    <span class="field-lbl">Step 3</span>
+                    <select id="seq-3" onchange="updateSequenceLabels(); sendMissionConfig();">
+                        <option value="circle">Circle</option>
+                        <option value="triangle">Triangle</option>
+                        <option value="square" selected>Square</option>
+                    </select>
+                </div>
+                <div>
+                    <span class="field-lbl">On Finish</span>
+                    <select id="end-action" onchange="sendMissionConfig();">
+                        <option value="1" selected>Land</option>
+                        <option value="0">Hover</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="btn-row spectator-edit-only">
+                <button class="btn btn-start" id="btn-start" onclick="sendUISequence()">Start Mission</button>
+                <button class="btn btn-reset" onclick="resetSim()">Reset</button>
+                <button class="btn btn-estop" onclick="emergencyStop()">E-Stop</button>
+            </div>
+            <button class="btn btn-land spectator-edit-only" id="btn-land" onclick="landNow()">Land Now</button>
+        </div>
+
+        <!-- Live Telemetry & Metrics -->
+        <div class="panel">
+            <div class="panel-title">Telemetry &amp; Tracking</div>
             <div class="metrics-grid">
                 <div class="metric-card">
-                    <div class="metric-lbl">Current Error</div>
-                    <div class="metric-val" id="metric-curr-err">0.000 m</div>
+                    <div class="metric-lbl">Pos (X, Y, Z)</div>
+                    <div class="metric-val" id="metric-pos" style="font-size: 10.5px; color: #e2e8f0;">0.0, 0.0, 0.0</div>
                 </div>
                 <div class="metric-card">
-                    <div class="metric-lbl">Tracking RMSE</div>
-                    <div class="metric-val" id="metric-rmse" style="color: #28a745;">0.000 m</div>
+                    <div class="metric-lbl">Current Err</div>
+                    <div class="metric-val" id="metric-curr-err" style="color: var(--accent);">0.000 m</div>
                 </div>
                 <div class="metric-card">
-                    <div class="metric-lbl">Peak Error</div>
-                    <div class="metric-val" id="metric-max-err" style="color: #dc3545;">0.000 m</div>
+                    <div class="metric-lbl">RMSE</div>
+                    <div class="metric-val" id="metric-rmse" style="color: var(--green);">0.000 m</div>
                 </div>
                 <div class="metric-card">
-                    <div class="metric-lbl">Distance Traveled</div>
-                    <div class="metric-val" id="metric-dist">0.0 m</div>
+                    <div class="metric-lbl">Peak Err</div>
+                    <div class="metric-val" id="metric-max-err" style="color: var(--red);">0.000 m</div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-lbl">Distance</div>
+                    <div class="metric-val" id="metric-dist" style="color: #cbd5e1;">0.0 m</div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-lbl">Tag Fixes</div>
+                    <div class="metric-val" id="metric-tags" style="color: #22d3ee;">0</div>
                 </div>
             </div>
-            <div class="legend">
-                <span><span class="dot" style="background: #28a745;"></span> True Pose</span>
-                <span><span class="dot" style="background: #00e5ff;"></span> Noisy Feedback</span>
-                <span><span class="dot" style="background: #ff9900;"></span> Setpoint Target</span>
-            </div>
         </div>
 
-        <!-- Follower Kinematics & Imputed Noise Controls -->
+        <!-- Goal Filter & Belief State -->
         <div class="panel">
-            <h3>Follower & Imputed Noise</h3>
-            <label style="display: block; margin-bottom: 8px; font-size: 13px; font-weight: bold;">
-                <input type="checkbox" id="noise-toggle" checked onchange="sendFollowerConfig()">
-                Enable Imputed Noise
-            </label>
-            <div class="slider-group">
-                <label><span>Position Noise &sigma;<sub>xy</sub>:</span><span id="lbl-pos-noise">0.03 m</span></label>
-                <input type="range" id="pos-noise" min="0.0" max="0.15" step="0.005" value="0.03" oninput="sendFollowerConfig()">
-            </div>
-            <div class="slider-group">
-                <label><span>Yaw Noise &sigma;<sub>&psi;</sub>:</span><span id="lbl-yaw-noise">0.02 rad</span></label>
-                <input type="range" id="yaw-noise" min="0.0" max="0.15" step="0.005" value="0.02" oninput="sendFollowerConfig()">
-            </div>
-            <div class="slider-group">
-                <label><span>Follower Lag &tau;:</span><span id="lbl-tau">0.15 s</span></label>
-                <input type="range" id="follower-tau" min="0.05" max="0.50" step="0.01" value="0.15" oninput="sendFollowerConfig()">
-            </div>
-            <div class="slider-group">
-                <label><span>Wind Drift X:</span><span id="lbl-drift-x">0.00 m/s</span></label>
-                <input type="range" id="drift-x" min="-0.50" max="0.50" step="0.02" value="0.00" oninput="sendFollowerConfig()">
-            </div>
-            <div class="slider-group">
-                <label><span>Wind Drift Y:</span><span id="lbl-drift-y">0.00 m/s</span></label>
-                <input type="range" id="drift-y" min="-0.50" max="0.50" step="0.02" value="0.00" oninput="sendFollowerConfig()">
-            </div>
-            <button onclick="resetSim()" style="background: #6c757d;">Reset Drone & Metrics</button>
-        </div>
-
-        <!-- Vision Sensor Configuration -->
-        <div class="panel">
-            <h3>Vision Sensor</h3>
-            <label style="font-size: 13px;">
-                <input type="checkbox" id="vision-toggle" checked onchange="toggleVision()">
-                Enable Vision Broadcast (Port 14553)
-            </label>
-        </div>
-
-        <!-- Shape Map Setup -->
-        <div class="panel">
-            <h3>Gate / Obstacle Map</h3>
-            <div id="shapes-list"></div>
-            <button onclick="updateVisionGoals()" style="background: #28a745;">Update Gate World</button>
-        </div>
-
-        <!-- AprilTag Fiducials Setup -->
-        <div class="panel">
-            <h3>Surveyed AprilTags (Fiducials)</h3>
-            <div id="tags-list"></div>
-            <button onclick="updateVisionTags()" style="background: #17a2b8;">Update AprilTags</button>
-        </div>
-
-        <!-- Goal Filter & Memory Panel -->
-        <div class="panel">
-            <h3>Goal Filter & Memory (Belief State)</h3>
+            <div class="panel-title">Goal Estimator (Belief State)</div>
             <div id="estimator-status-list">
-                <div style="font-size: 12px; color: #6c757d;">Awaiting estimator telemetry...</div>
+                <div style="font-size: 11px; color: var(--text-muted);">Awaiting estimator telemetry...</div>
             </div>
         </div>
 
-        <!-- Mission Sequence -->
-        <div class="panel">
-            <h3>Autonomous Mission</h3>
-            <div id="mission-status-box" style="font-size: 13px; font-weight: bold; padding: 8px; border-radius: 6px; background: #e9ecef; text-align: center; margin-bottom: 10px; color: #495057;">
-                &#9632; Status: STANDBY (Ready)
+        <!-- Collapsible: Physics & Noise -->
+        <details class="panel">
+            <summary>Physics, Noise &amp; Wind <span id="physics-summary" style="font-weight:400; font-size:10px; color:#94a3b8; text-transform:none;">&sigma;=0.03m, &tau;=0.15s</span></summary>
+            <div class="details-body">
+                <label class="check-row">
+                    <input type="checkbox" id="noise-toggle" checked onchange="sendFollowerConfig()">
+                    Enable Sensor Noise
+                </label>
+                <div class="slider-group">
+                    <label><span>Position Noise &sigma;<sub>xy</sub></span><span id="lbl-pos-noise">0.030 m</span></label>
+                    <input type="range" id="pos-noise" min="0.0" max="0.15" step="0.005" value="0.03" oninput="sendFollowerConfig()">
+                </div>
+                <div class="slider-group">
+                    <label><span>Yaw Noise &sigma;<sub>&psi;</sub></span><span id="lbl-yaw-noise">0.020 rad</span></label>
+                    <input type="range" id="yaw-noise" min="0.0" max="0.15" step="0.005" value="0.02" oninput="sendFollowerConfig()">
+                </div>
+                <div class="slider-group">
+                    <label><span>Follower Lag &tau;</span><span id="lbl-tau">0.15 s</span></label>
+                    <input type="range" id="follower-tau" min="0.05" max="0.50" step="0.01" value="0.15" oninput="sendFollowerConfig()">
+                </div>
+                <div class="slider-group">
+                    <label><span>Wind Drift X</span><span id="lbl-drift-x">0.00 m/s</span></label>
+                    <input type="range" id="drift-x" min="-0.50" max="0.50" step="0.02" value="0.00" oninput="sendFollowerConfig()">
+                </div>
+                <div class="slider-group">
+                    <label><span>Wind Drift Y</span><span id="lbl-drift-y">0.00 m/s</span></label>
+                    <input type="range" id="drift-y" min="-0.50" max="0.50" step="0.02" value="0.00" oninput="sendFollowerConfig()">
+                </div>
             </div>
-            <label style="font-size: 12px;">Waypoint 1:</label>
-            <select id="seq-1">
-                <option value="circle" selected>Circle</option>
-                <option value="triangle">Triangle</option>
-                <option value="square">Square</option>
-            </select>
-            <label style="font-size: 12px;">Waypoint 2:</label>
-            <select id="seq-2">
-                <option value="circle">Circle</option>
-                <option value="triangle" selected>Triangle</option>
-                <option value="square">Square</option>
-            </select>
-            <label style="font-size: 12px;">Waypoint 3:</label>
-            <select id="seq-3">
-                <option value="circle">Circle</option>
-                <option value="triangle">Triangle</option>
-                <option value="square" selected>Square</option>
-            </select>
-            <button id="btn-start" onclick="sendUISequence()" style="background: #28a745; font-size: 14px;">Start Mission</button>
-            <button onclick="emergencyStop()" style="background: #dc3545; margin-top: 6px;">Emergency Stop (E-Stop)</button>
-        </div>
+        </details>
+
+        <!-- Collapsible: Gate World -->
+        <details class="panel">
+            <summary>Gate / Obstacle Map (3)</summary>
+            <div class="details-body">
+                <div id="shapes-list"></div>
+                <button class="btn btn-secondary spectator-edit-only" style="background: #16a34a;" onclick="updateVisionGoals()">Apply Gate World</button>
+            </div>
+        </details>
+
+        <!-- Collapsible: AprilTags & Vision -->
+        <details class="panel">
+            <summary>Surveyed AprilTags &amp; Vision</summary>
+            <div class="details-body">
+                <label class="check-row">
+                    <input type="checkbox" id="vision-toggle" checked onchange="toggleVision()">
+                    Enable Vision Broadcast (Port 14553)
+                </label>
+                <div id="tags-list"></div>
+                <button class="btn btn-secondary spectator-edit-only" style="background: #0891b2;" onclick="updateVisionTags()">Apply AprilTags</button>
+            </div>
+        </details>
     </div>
-    
-    <div id="canvas-container"></div>
-    <div id="pip-container">
-        <div id="pip-three"></div>
-        <canvas id="pip-overlay" width="320" height="240"></canvas>
+
+    <!-- 3D Arena Viewport -->
+    <div id="viewport-wrap">
+        <div id="view-toolbar">
+            <div class="tool-group">
+                <button class="tool-btn active" id="cam-iso" onclick="setCameraMode('iso')">Isometric</button>
+                <button class="tool-btn" id="cam-top" onclick="setCameraMode('top')">Top</button>
+                <button class="tool-btn" id="cam-side" onclick="setCameraMode('side')">Side</button>
+                <button class="tool-btn" id="cam-chase" onclick="setCameraMode('chase')">Chase</button>
+            </div>
+            <div class="tool-sep"></div>
+            <div class="tool-group">
+                <button class="tool-btn active" id="lyr-trail" onclick="toggleLayer('trail')">Trail</button>
+                <button class="tool-btn active" id="lyr-nogo" onclick="toggleLayer('nogo')">No-Go</button>
+                <button class="tool-btn active" id="lyr-fov" onclick="toggleLayer('fov')">FOV</button>
+                <button class="tool-btn active" id="lyr-tags" onclick="toggleLayer('tags')">Tags</button>
+                <button class="tool-btn active" id="lyr-net" onclick="toggleLayer('net')">Net</button>
+            </div>
+            <div class="tool-sep"></div>
+            <button class="tool-btn" onclick="clearTrail()">Clear Trail</button>
+        </div>
+
+        <div id="crash-banner" role="alert">
+            <div>
+                <div class="crash-banner-title">&#9888; DRONE CRASH DETECTED</div>
+                <div class="crash-banner-detail" id="crash-banner-detail">Collision occurred; motors disabled.</div>
+            </div>
+            <div class="crash-banner-actions">
+                <button class="btn btn-reset spectator-edit-only" onclick="resetSim()" style="padding: 6px 12px; width: auto;">Reset Sim</button>
+                <button class="tool-btn" onclick="dismissCrashBanner()" style="border-color: rgba(254,202,202,0.4); color: #fecaca;">Dismiss</button>
+            </div>
+        </div>
+
+        <div id="canvas-container"></div>
+
+        <div id="legend-bar">
+            <span><span class="dot" style="background: #22c55e;"></span> Drone</span>
+            <span><span class="dot" style="background: #38bdf8;"></span> Flight Trail</span>
+            <span><span class="dot" style="background: #00e5ff;"></span> Noisy EKF</span>
+            <span><span class="dot" style="background: #f59e0b;"></span> Setpoint</span>
+        </div>
+
+        <div id="pip-container">
+            <button id="pip-toggle-btn" onclick="togglePip()">FPV &ndash;</button>
+            <div id="pip-three"></div>
+            <canvas id="pip-overlay" width="320" height="240"></canvas>
+        </div>
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
     <script>
+        // 6x6x6 ft (1.83m x 1.83m x 1.83m) flight containment net per EE490 PDR Section 5.3.7 (ER 24)
+        const NET_SIZE = 1.83;
+        const NET_BOUNDS = {
+            xMin: -0.13, xMax: -0.13 + NET_SIZE,
+            yMin: -NET_SIZE / 2, yMax: NET_SIZE / 2,
+            zMin: 0.0, zMax: NET_SIZE
+        };
+
+        // Pure RGB primaries required by C++ GateDetector simulation color segmentation
         let shapes = {
-            circle:   { id: 1, shape: 1, x: 2.5, y: -1.3, z: 1.0, yaw: 0.0, color: 0x0000ff, segments: 32, radius: 0.22 },
-            triangle: { id: 2, shape: 2, x: 2.5, y: 0.0, z: 1.0, yaw: 0.0, color: 0xff0000, segments: 3,  radius: 0.35 },
-            square:   { id: 3, shape: 3, x: 2.5, y: 1.3, z: 1.0, yaw: 0.0, color: 0x00ff00, segments: 4,  radius: 0.25 }
+            circle:   { id: 1, shape: 1, x: 0.77, y: -0.60, z: 0.95, yaw: 0.0, color: 0x0000ff, segments: 32, radius: 0.22, present: true },
+            triangle: { id: 2, shape: 2, x: 0.77, y:  0.00, z: 0.95, yaw: 0.0, color: 0xff0000, segments: 3,  radius: 0.35, present: true },
+            square:   { id: 3, shape: 3, x: 0.77, y:  0.60, z: 0.95, yaw: 0.0, color: 0x00ff00, segments: 4,  radius: 0.25, present: true }
         };
 
+        // Surveyed AprilTags mounted flat on the inside surface of the 1.83m net enclosure, facing inward
         let tags = {
-            tag1: { id: 1, label: "Infield Navigation Anchor", x: 1.0, y: -0.8, z: 0.4, yaw: 0.0, size: 0.16 },
-            tag2: { id: 2, label: "West Perimeter Landmark", x: 2.2, y: -2.2, z: 0.8, yaw: 0.524, size: 0.16 },
-            tag3: { id: 3, label: "Far Outfield Landmark", x: 4.2, y: -0.5, z: 1.0, yaw: 3.142, size: 0.16 },
-            tag4: { id: 4, label: "East Perimeter Landmark", x: 1.8, y: 2.2, z: 0.6, yaw: -0.524, size: 0.20 }
+            tag1: { id: 1, label: "Front Net Wall (+X)", x:  1.69,  y: -0.35,  z: 0.85, yaw:  0.0,    size: 0.16 },
+            tag2: { id: 2, label: "Right Net Wall (-Y)", x:  0.785, y: -0.905, z: 0.95, yaw: -1.5708, size: 0.16 },
+            tag3: { id: 3, label: "Back Net Wall (-X)",  x: -0.12,  y:  0.35,  z: 0.95, yaw:  3.1416, size: 0.16 },
+            tag4: { id: 4, label: "Left Net Wall (+Y)",  x:  0.785, y:  0.905, z: 0.95, yaw:  1.5708, size: 0.20 }
         };
 
-        const shapesList = document.getElementById("shapes-list");
-        Object.entries(shapes).forEach(([name, s]) => {
-            const div = document.createElement("div");
-            div.className = "shape-row";
-            div.innerHTML = `
-                <strong style="text-transform: capitalize; font-size: 13px;">${name} (Shape ${s.shape})</strong>
-                <div class="shape-inputs">
-                    X:<input type="number" step="0.1" value="${s.x}" id="${name}-x">
-                    Y:<input type="number" step="0.1" value="${s.y}" id="${name}-y">
-                    Z:<input type="number" step="0.1" value="${s.z}" id="${name}-z">
-                    Yaw:<input type="number" step="0.1" value="${s.yaw}" id="${name}-yaw">
-                </div>
-            `;
-            shapesList.appendChild(div);
-        });
+        const PRESETS = {
+            slalom: {
+                gates: {
+                    circle:   { x: 0.77, y: -0.60, z: 0.95, yaw: 0.0, present: true },
+                    triangle: { x: 0.77, y:  0.00, z: 0.95, yaw: 0.0, present: true },
+                    square:   { x: 0.77, y:  0.60, z: 0.95, yaw: 0.0, present: true }
+                },
+                seq: ["circle", "triangle", "square"],
+                physics: { noise: true, pos: 0.03, yaw: 0.02, tau: 0.15, dx: 0.0, dy: 0.0 }
+            },
+            corridor: {
+                gates: {
+                    circle:   { x: 0.72, y: -0.58, z: 0.92, yaw: 0.0, present: true },
+                    triangle: { x: 0.84, y:  0.02, z: 1.05, yaw: 0.0, present: true },
+                    square:   { x: 0.78, y:  0.58, z: 0.90, yaw: 0.0, present: true }
+                },
+                seq: ["circle", "triangle", "square"],
+                physics: { noise: true, pos: 0.03, yaw: 0.02, tau: 0.15, dx: 0.0, dy: 0.0 }
+            },
+            yawed: {
+                gates: {
+                    circle:   { x: 0.77, y: -0.60, z: 0.95, yaw:  0.00, present: true },
+                    triangle: { x: 0.77, y:  0.00, z: 0.95, yaw:  0.52, present: true },
+                    square:   { x: 0.77, y:  0.60, z: 0.95, yaw: -0.44, present: true }
+                },
+                seq: ["circle", "triangle", "square"],
+                physics: { noise: true, pos: 0.02, yaw: 0.02, tau: 0.15, dx: 0.0, dy: 0.0 }
+            },
+            drift: {
+                gates: {
+                    circle:   { x: 0.77, y: -0.60, z: 0.95, yaw: 0.0, present: true },
+                    triangle: { x: 0.77, y:  0.00, z: 0.95, yaw: 0.0, present: true },
+                    square:   { x: 0.77, y:  0.60, z: 0.95, yaw: 0.0, present: true }
+                },
+                seq: ["circle", "triangle", "square"],
+                physics: { noise: true, pos: 0.04, yaw: 0.02, tau: 0.15, dx: 0.14, dy: -0.10 }
+            }
+        };
 
-        const tagsList = document.getElementById("tags-list");
-        if (tagsList) {
+        const IS_SPECTATOR = location.pathname.startsWith('/spectator')
+            || new URLSearchParams(location.search).get('mode') === 'spectator'
+            || new URLSearchParams(location.search).get('spectator') === '1';
+
+        const SHAPE_NAMES = { 1: "Circle", 2: "Triangle", 3: "Square" };
+        const SHAPE_KEYS_BY_ID = { 1: "circle", 2: "triangle", 3: "square" };
+
+        function buildShapeInputs() {
+            const shapesList = document.getElementById("shapes-list");
+            shapesList.innerHTML = "";
+            Object.entries(shapes).forEach(([name, s]) => {
+                const div = document.createElement("div");
+                div.className = "shape-row";
+                div.innerHTML = `
+                    <div class="shape-head">
+                        <span style="text-transform: capitalize;">${name} (Shape ${s.shape})</span>
+                        <label style="font-size: 10px; font-weight: 500; color: #94a3b8; cursor: pointer;">
+                            <input type="checkbox" id="${name}-present" ${s.present ? "checked" : ""} onchange="updateVisionGoals()"> Present
+                        </label>
+                    </div>
+                    <div class="shape-inputs">
+                        <div><span>X</span><input type="number" step="0.1" value="${s.x}" id="${name}-x"></div>
+                        <div><span>Y</span><input type="number" step="0.1" value="${s.y}" id="${name}-y"></div>
+                        <div><span>Z</span><input type="number" step="0.1" value="${s.z}" id="${name}-z"></div>
+                        <div><span>Yaw</span><input type="number" step="0.05" value="${s.yaw}" id="${name}-yaw"></div>
+                    </div>
+                `;
+                shapesList.appendChild(div);
+            });
+        }
+
+        function buildTagInputs() {
+            const tagsList = document.getElementById("tags-list");
+            tagsList.innerHTML = "";
             Object.entries(tags).forEach(([name, t]) => {
                 const div = document.createElement("div");
                 div.className = "shape-row";
                 div.innerHTML = `
-                    <strong style="font-size: 13px; color: #17a2b8;">Tag ${t.id}: ${t.label}</strong>
+                    <div class="shape-head">
+                        <span style="color: #38bdf8;">Tag ${t.id}: ${t.label}</span>
+                    </div>
                     <div class="shape-inputs">
-                        X:<input type="number" step="0.1" value="${t.x}" id="${name}-x">
-                        Y:<input type="number" step="0.1" value="${t.y}" id="${name}-y">
-                        Z:<input type="number" step="0.1" value="${t.z}" id="${name}-z">
-                        Yaw:<input type="number" step="0.1" value="${t.yaw}" id="${name}-yaw">
+                        <div><span>X</span><input type="number" step="0.1" value="${t.x}" id="${name}-x"></div>
+                        <div><span>Y</span><input type="number" step="0.1" value="${t.y}" id="${name}-y"></div>
+                        <div><span>Z</span><input type="number" step="0.1" value="${t.z}" id="${name}-z"></div>
+                        <div><span>Yaw</span><input type="number" step="0.05" value="${t.yaw}" id="${name}-yaw"></div>
                     </div>
                 `;
                 tagsList.appendChild(div);
+            });
+        }
+
+        buildShapeInputs();
+        buildTagInputs();
+
+        function syncTagInputsFromState() {
+            Object.entries(tags).forEach(([name, t]) => {
+                const xEl = document.getElementById(`${name}-x`);
+                if (!xEl) return;
+                xEl.value = t.x;
+                document.getElementById(`${name}-y`).value = t.y;
+                document.getElementById(`${name}-z`).value = t.z;
+                document.getElementById(`${name}-yaw`).value = t.yaw;
+            });
+        }
+
+        function initSpectatorUi() {
+            if (!IS_SPECTATOR) return;
+            document.body.classList.add("spectator-mode");
+            document.title = "HEXAGON Autopilot — Live Spectator";
+            const sub = document.getElementById("header-sub");
+            if (sub) sub.textContent = "Live Read-Only Spectator";
+            const modeLink = document.getElementById("mode-switch-link");
+            if (modeLink) {
+                modeLink.href = "/";
+                modeLink.removeAttribute("target");
+                modeLink.innerHTML = "Controller &#8599;";
+            }
+            document.querySelectorAll("#sidebar input, #sidebar select, .preset-btn").forEach(el => {
+                el.disabled = true;
+            });
+        }
+        initSpectatorUi();
+
+        function syncShapeInputsFromState() {
+            Object.entries(shapes).forEach(([name, s]) => {
+                document.getElementById(`${name}-x`).value = s.x;
+                document.getElementById(`${name}-y`).value = s.y;
+                document.getElementById(`${name}-z`).value = s.z;
+                document.getElementById(`${name}-yaw`).value = s.yaw;
+                document.getElementById(`${name}-present`).checked = s.present;
+            });
+        }
+
+        function updateSequenceLabels(activeIdx = -1, flightState = 1) {
+            const ids = [
+                document.getElementById("seq-1").value,
+                document.getElementById("seq-2").value,
+                document.getElementById("seq-3").value
+            ];
+            const runningStates = [3, 4, 5, 6, 7, 8];
+            const isActiveMission = runningStates.includes(flightState);
+            ids.forEach((key, idx) => {
+                const el = document.getElementById(`step-${idx}`);
+                if (!el) return;
+                const label = `${idx + 1}. ${key.charAt(0).toUpperCase() + key.slice(1)}`;
+                el.classList.remove("active", "done");
+                if (isActiveMission) {
+                    if (idx < activeIdx || flightState === 6 || flightState === 7 || flightState === 8) {
+                        el.classList.add("done");
+                        el.innerText = `✓ ${label}`;
+                    } else if (idx === activeIdx) {
+                        el.classList.add("active");
+                        el.innerText = label;
+                    } else {
+                        el.innerText = label;
+                    }
+                } else {
+                    el.innerText = label;
+                }
             });
         }
 
@@ -211,35 +878,54 @@
         let latestTagDetections = [];
         let latestEstimates = [];
         let latestCollision = null;
+        let crashBannerDismissed = false;
+        let latestDronePose = { x: 0, y: 0, z: 0, yaw: 0 };
+
+        function dismissCrashBanner() {
+            crashBannerDismissed = true;
+            const banner = document.getElementById("crash-banner");
+            if (banner) banner.classList.remove("visible");
+        }
+        let missionStartMs = null;
+        let missionFinalSec = null;
+
+        function setConnPill(id, ok) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.classList.toggle("ok", !!ok);
+            el.classList.toggle("err", !ok);
+        }
 
         function renderEstimatorSidebar(estimates) {
             const container = document.getElementById("estimator-status-list");
             if (!container) return;
-            const shapeNames = { 1: "Circle (Gate 1)", 2: "Triangle (Gate 2)", 3: "Square (Gate 3)" };
-            const stateColors = {
-                0: { bg: "#e2e3e5", color: "#383d41", border: "#d6d8db", label: "SEARCHING" },
-                1: { bg: "#fff3cd", color: "#856404", border: "#ffeeba", label: "CONVERGING" },
-                2: { bg: "#d4edda", color: "#155724", border: "#c3e6cb", label: "LOCKED" },
-                3: { bg: "#d1ecf1", color: "#0c5460", border: "#bee5eb", label: "OCCLUDED (MEMORY)" }
+            const stateStyles = {
+                0: { bg: "rgba(100,116,139,0.22)", color: "#94a3b8", bar: "#64748b", label: "SEARCH" },
+                1: { bg: "rgba(245,158,11,0.22)",  color: "#fcd34d", bar: "#f59e0b", label: "CONV" },
+                2: { bg: "rgba(34,197,94,0.22)",   color: "#86efac", bar: "#22c55e", label: "LOCKED" },
+                3: { bg: "rgba(56,189,248,0.22)",  color: "#7dd3fc", bar: "#38bdf8", label: "MEMORY" }
             };
 
             let html = "";
             estimates.forEach(e => {
-                const name = shapeNames[e.shape] || `Shape ${e.shape}`;
-                const sc = stateColors[e.state] || stateColors[0];
-                const confPercent = Math.round(e.confidence * 100);
+                const name = SHAPE_NAMES[e.shape] || `Shape ${e.shape}`;
+                const st = stateStyles[e.state] || stateStyles[0];
+                const confPct = Math.round((e.confidence || 0) * 100);
                 const posStr = e.state !== 0 ? `(${e.x.toFixed(2)}, ${e.y.toFixed(2)}, ${e.z.toFixed(2)})` : "Unobserved";
-                const ageStr = (e.state === 3 && e.age < 900) ? ` | age: ${e.age.toFixed(1)}s` : "";
+                const varVal = typeof e.variance === "number" ? e.variance.toFixed(3) : "0.000";
 
                 html += `
-                    <div style="margin-bottom: 6px; padding: 6px 8px; border-radius: 6px; background: ${sc.bg}; border: 1px solid ${sc.border}; font-size: 11px; color: ${sc.color};">
-                        <div style="display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 2px;">
+                    <div class="est-row">
+                        <div class="est-top">
                             <span>${name}</span>
-                            <span>${e.state_name} (${confPercent}% conf)</span>
+                            <span class="est-badge" style="background:${st.bg}; color:${st.color};">${st.label} ${confPct}%</span>
                         </div>
-                        <div style="display: flex; justify-content: space-between; font-family: monospace; font-size: 10px;">
-                            <span>Est: ${posStr}</span>
-                            <span>&sigma;²: ${e.variance.toFixed(3)}${ageStr}</span>
+                        <div class="est-bar-bg">
+                            <div class="est-bar-fill" style="width:${confPct}%; background:${st.bar};"></div>
+                        </div>
+                        <div class="est-meta">
+                            <span>${posStr}</span>
+                            <span>&sigma;&sup2; ${varVal}</span>
                         </div>
                     </div>
                 `;
@@ -247,157 +933,291 @@
             container.innerHTML = html;
         }
 
+        function updateMissionBadge(data) {
+            const statusBox = document.getElementById("mission-status-box");
+            const startBtn = document.getElementById("btn-start");
+            const landBtn = document.getElementById("btn-land");
+            const timerEl = document.getElementById("mission-timer");
+            const fs = data.flight_state ?? 1;
+            const seqIdx = data.seq_index ?? 0;
+            const seqLen = data.active_seq_len || 3;
+            const targetName = SHAPE_NAMES[data.target_shape] || "";
+
+            updateSequenceLabels(seqIdx, fs);
+
+            // Mission timer tracking
+            if ([3, 4, 5, 7].includes(fs)) {
+                if (missionStartMs === null) {
+                    missionStartMs = performance.now();
+                    missionFinalSec = null;
+                }
+                const sec = ((performance.now() - missionStartMs) / 1000).toFixed(1);
+                if (timerEl) timerEl.innerText = `${sec} s`;
+            } else if ((fs === 6 || fs === 8) && missionStartMs !== null) {
+                if (missionFinalSec === null) {
+                    missionFinalSec = ((performance.now() - missionStartMs) / 1000).toFixed(1);
+                }
+                if (timerEl) timerEl.innerText = `${missionFinalSec} s`;
+            } else if (fs === 1) {
+                missionStartMs = null;
+                missionFinalSec = null;
+                if (timerEl) timerEl.innerText = "0.0 s";
+            }
+
+            if (landBtn) {
+                landBtn.style.display = (fs === 6) ? "block" : "none";
+            }
+
+            const crashBanner = document.getElementById("crash-banner");
+            const crashDetail = document.getElementById("crash-banner-detail");
+
+            if (data.collision && data.collision.collision) {
+                statusBox.innerHTML = `&#9888; CRASH: ${data.collision.object}`;
+                statusBox.style.background = "rgba(239,68,68,0.18)";
+                statusBox.style.borderColor = "rgba(239,68,68,0.6)";
+                statusBox.style.color = "#fecaca";
+                if (startBtn && !IS_SPECTATOR) {
+                    startBtn.innerText = "Crashed (Reset)";
+                    startBtn.style.background = "#dc2626";
+                    startBtn.onclick = resetSim;
+                }
+                if (crashDetail) {
+                    crashDetail.textContent = IS_SPECTATOR
+                        ? `${data.collision.object} — Awaiting controller reset.`
+                        : `${data.collision.object} — Click Reset Sim to recover.`;
+                }
+                if (crashBanner && !crashBannerDismissed) {
+                    crashBanner.classList.add("visible");
+                }
+                return;
+            }
+
+            crashBannerDismissed = false;
+            if (crashBanner) crashBanner.classList.remove("visible");
+
+            const styles = {
+                1: { text: "STANDBY &bull; Ready for Takeoff", bg: "#1e293b", border: "#334155", color: "#cbd5e1", btn: "Start Mission", btnBg: "#16a34a" },
+                2: { text: "ARMED &bull; Preparing Takeoff", bg: "rgba(56,189,248,0.15)", border: "#38bdf8", color: "#bae6fd", btn: "Arming...", btnBg: "#0284c7" },
+                3: { text: "TAKEOFF &bull; Ascending to 1.0m", bg: "rgba(56,189,248,0.18)", border: "#38bdf8", color: "#e0f2fe", btn: "Taking Off...", btnBg: "#0284c7" },
+                4: { text: `GOAL SEEK &bull; Searching Gate ${Math.min(seqIdx + 1, seqLen)}/${seqLen} (${targetName})`, bg: "rgba(245,158,11,0.18)", border: "#f59e0b", color: "#fde68a", btn: "Searching...", btnBg: "#d97706" },
+                5: { text: `PATH FOLLOWING &bull; Gate ${Math.min(seqIdx + 1, seqLen)}/${seqLen} (${targetName})`, bg: "rgba(168,85,247,0.18)", border: "#a855f7", color: "#e9d5ff", btn: "In Flight...", btnBg: "#7c3aed" },
+                6: { text: "HOVER WAIT &bull; Mission Complete", bg: "rgba(34,197,94,0.18)", border: "#22c55e", color: "#bbf7d0", btn: "Run Again", btnBg: "#16a34a" },
+                7: { text: "LANDING &bull; Descending Safely", bg: "rgba(56,189,248,0.16)", border: "#38bdf8", color: "#bae6fd", btn: "Landing...", btnBg: "#0284c7" },
+                8: { text: "MISSION COMPLETE &bull; Landed Safely", bg: "rgba(34,197,94,0.18)", border: "#22c55e", color: "#bbf7d0", btn: "Run Again", btnBg: "#16a34a" },
+                9: { text: "ESTOP TRIPPED &bull; Motors Disabled", bg: "rgba(239,68,68,0.18)", border: "#ef4444", color: "#fecaca", btn: "Stopped (Reset)", btnBg: "#dc2626" }
+            };
+            const s = styles[fs] || styles[1];
+            statusBox.innerHTML = s.text;
+            statusBox.style.background = s.bg;
+            statusBox.style.borderColor = s.border;
+            statusBox.style.color = s.color;
+            if (startBtn && !IS_SPECTATOR) {
+                startBtn.innerText = s.btn;
+                startBtn.style.background = s.btnBg;
+                startBtn.onclick = (fs === 9) ? resetSim : sendUISequence;
+            }
+        }
+
+        let lastSyncedGoalsJson = "";
+        let lastSyncedTagsJson = "";
+
+        function syncSpectatorFromState(data) {
+            if (!IS_SPECTATOR) return;
+
+            if (data.config) {
+                const enabled = !!data.config.noise_enabled;
+                const posNoise = Number(data.config.pos_noise_std ?? 0.03);
+                const yawNoise = Number(data.config.yaw_noise_std ?? 0.02);
+                const tau = Number(data.config.tau ?? 0.15);
+                const dx = Number(data.config.drift_x ?? 0.0);
+                const dy = Number(data.config.drift_y ?? 0.0);
+
+                document.getElementById("noise-toggle").checked = enabled;
+                document.getElementById("pos-noise").value = posNoise;
+                document.getElementById("yaw-noise").value = yawNoise;
+                document.getElementById("follower-tau").value = tau;
+                document.getElementById("drift-x").value = dx;
+                document.getElementById("drift-y").value = dy;
+                document.getElementById("lbl-pos-noise").innerText = posNoise.toFixed(3) + " m";
+                document.getElementById("lbl-yaw-noise").innerText = yawNoise.toFixed(3) + " rad";
+                document.getElementById("lbl-tau").innerText = tau.toFixed(2) + " s";
+                document.getElementById("lbl-drift-x").innerText = dx.toFixed(2) + " m/s";
+                document.getElementById("lbl-drift-y").innerText = dy.toFixed(2) + " m/s";
+                document.getElementById("physics-summary").innerText =
+                    enabled ? `σ=${posNoise.toFixed(2)}m, τ=${tau.toFixed(2)}s` : `Noise OFF, τ=${tau.toFixed(2)}s`;
+            }
+
+            if (typeof data.vision_enabled === "boolean") {
+                document.getElementById("vision-toggle").checked = data.vision_enabled;
+            }
+
+            if (data.mission_config) {
+                const mc = data.mission_config;
+                if (mc.preset) {
+                    document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+                    const pBtn = document.getElementById(`preset-${mc.preset}`);
+                    if (pBtn) pBtn.classList.add("active");
+                }
+                if (Array.isArray(mc.sequence) && mc.sequence.length >= 3) {
+                    ["seq-1", "seq-2", "seq-3"].forEach((id, i) => {
+                        const key = SHAPE_KEYS_BY_ID[mc.sequence[i]];
+                        if (key) document.getElementById(id).value = key;
+                    });
+                }
+                if (typeof mc.end_action === "number") {
+                    document.getElementById("end-action").value = String(mc.end_action);
+                }
+            }
+
+            if (Array.isArray(data.goals)) {
+                const gj = JSON.stringify(data.goals);
+                if (gj !== lastSyncedGoalsJson) {
+                    lastSyncedGoalsJson = gj;
+                    Object.values(shapes).forEach(s => { s.present = false; });
+                    data.goals.forEach(g => {
+                        const key = SHAPE_KEYS_BY_ID[g.shape || g.id];
+                        if (key && shapes[key]) {
+                            shapes[key].x = Number(g.x);
+                            shapes[key].y = Number(g.y);
+                            shapes[key].z = Number(g.z);
+                            shapes[key].yaw = Number(g.yaw || 0);
+                            shapes[key].present = true;
+                        }
+                    });
+                    syncShapeInputsFromState();
+                    updateThreeJsHoops();
+                }
+            }
+
+            if (Array.isArray(data.tags)) {
+                const tj = JSON.stringify(data.tags);
+                if (tj !== lastSyncedTagsJson) {
+                    lastSyncedTagsJson = tj;
+                    data.tags.forEach(t => {
+                        const key = `tag${t.id}`;
+                        if (tags[key]) {
+                            tags[key].x = Number(t.x);
+                            tags[key].y = Number(t.y);
+                            tags[key].z = Number(t.z);
+                            tags[key].yaw = Number(t.yaw || 0);
+                            if (t.size) tags[key].size = Number(t.size);
+                        }
+                    });
+                    syncTagInputsFromState();
+                    updateThreeJsTags();
+                }
+            }
+
+            if (data.flight_state === 1 && data.metrics && data.metrics.distance === 0 && typeof trailCount !== "undefined" && trailCount > 0) {
+                clearTrail();
+            }
+        }
+
         function connectWebSocket() {
             const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
-            let path = location.pathname;
-            // Handle reverse proxies like /proxy/5000/
-            if (!path.endsWith("/")) {
-                path = path.substring(0, path.lastIndexOf("/") + 1);
-            }
-            if (!path.endsWith("/")) {
-                path += "/";
-            }
-            const wsUrl = `${wsProtocol}//${location.host}${path}`;
+            const wsPath = IS_SPECTATOR ? "/ws/spectator" : "/";
+            const wsUrl = `${wsProtocol}//${location.host}${wsPath}`;
 
             try {
                 ws = new WebSocket(wsUrl);
             } catch (err) {
-                console.error("Failed to initialize WebSocket:", err);
+                setConnPill("pill-ws", false);
                 return;
             }
 
             ws.onopen = () => {
-                console.log("Connected to simulation server at", wsUrl);
-                sendFollowerConfig();
-                updateVisionGoals();
-                updateVisionTags();
+                setConnPill("pill-ws", true);
+                if (!IS_SPECTATOR) {
+                    sendFollowerConfig();
+                    updateVisionGoals();
+                    updateVisionTags();
+                    sendMissionConfig();
+                }
             };
 
             ws.onmessage = (event) => {
                 try {
                     const data = JSON.parse(event.data);
+                    setConnPill("pill-ap", !!data.autopilot_connected);
+                    setConnPill("pill-vis", !!data.vision_connected);
+                    syncSpectatorFromState(data);
+
                     if (data.drone && drone) {
+                        latestDronePose = data.drone;
                         drone.position.set(data.drone.x, data.drone.z, -data.drone.y);
                         drone.rotation.order = 'YZX';
                         drone.rotation.y = data.drone.yaw;
                         drone.rotation.z = -(data.drone.pitch || 0);
                         drone.rotation.x = data.drone.roll || 0;
+
+                        document.getElementById("metric-pos").innerText =
+                            `${data.drone.x.toFixed(1)}, ${data.drone.y.toFixed(1)}, ${data.drone.z.toFixed(1)}`;
+                        appendTrailPoint(data.drone.x, data.drone.z, -data.drone.y);
                     }
                     if (data.feedback && feedbackMarker) {
                         feedbackMarker.position.set(data.feedback.x, data.feedback.z, -data.feedback.y);
                     }
                     if (data.command && targetMarker) {
                         targetMarker.position.set(data.command.x, data.command.z, -data.command.y);
+                        updateSetpointLine();
                     }
                     if (data.metrics) {
-                        const currErr = document.getElementById("metric-curr-err");
-                        if (currErr) currErr.innerText = data.metrics.current_error.toFixed(3) + " m";
-                        const rmse = document.getElementById("metric-rmse");
-                        if (rmse) rmse.innerText = data.metrics.rmse.toFixed(3) + " m";
-                        const maxErr = document.getElementById("metric-max-err");
-                        if (maxErr) maxErr.innerText = data.metrics.max_error.toFixed(3) + " m";
-                        const dist = document.getElementById("metric-dist");
-                        if (dist) dist.innerText = data.metrics.distance.toFixed(1) + " m";
+                        document.getElementById("metric-curr-err").innerText = data.metrics.current_error.toFixed(3) + " m";
+                        document.getElementById("metric-rmse").innerText = data.metrics.rmse.toFixed(3) + " m";
+                        document.getElementById("metric-max-err").innerText = data.metrics.max_error.toFixed(3) + " m";
+                        document.getElementById("metric-dist").innerText = data.metrics.distance.toFixed(1) + " m";
+                        document.getElementById("metric-tags").innerText = data.metrics.tag_corrections ?? 0;
                     }
 
-                    if (data.detections) {
-                        latestDetections = data.detections;
-                    }
-                    if (data.tag_detections) {
-                        latestTagDetections = data.tag_detections;
-                    }
+                    if (data.detections) latestDetections = data.detections;
+                    if (data.tag_detections) latestTagDetections = data.tag_detections;
                     if (data.estimator) {
                         latestEstimates = data.estimator;
                         renderEstimatorSidebar(data.estimator);
                     }
-                    if (data.collision) {
-                        latestCollision = data.collision;
-                    }
+                    if (data.collision) latestCollision = data.collision;
 
-                    // Update Mission Status Badge with perception and safety feedback
-                    const statusBox = document.getElementById("mission-status-box");
-                    const startBtn = document.getElementById("btn-start");
-                    if (statusBox) {
-                        if (data.collision && data.collision.collision) {
-                            statusBox.innerHTML = `&#9888; ${data.collision.object} (E-STOP)`;
-                            statusBox.style.background = "#f8d7da";
-                            statusBox.style.color = "#721c24";
-                            if (startBtn) {
-                                startBtn.innerText = "Crash / E-Stop";
-                                startBtn.style.background = "#dc3545";
-                            }
-                        } else if (data.status_text) {
-                            const txt = data.status_text;
-                            statusBox.innerHTML = txt;
-                            if (txt.includes("STANDBY") || txt.includes("Ready")) {
-                                statusBox.style.background = "#e2e3e5";
-                                statusBox.style.color = "#383d41";
-                                if (startBtn) {
-                                    startBtn.innerText = "Start Mission";
-                                    startBtn.style.background = "#28a745";
-                                    startBtn.style.color = "#fff";
-                                }
-                            } else if (txt.includes("SEARCH")) {
-                                statusBox.style.background = "#fff3cd";
-                                statusBox.style.color = "#856404";
-                                if (startBtn) { 
-                                    if (txt.includes("Stale") || txt.includes("Oriented")) {
-                                        startBtn.innerText = "Localizing Search...";
-                                    } else {
-                                        startBtn.innerText = "Searching Target...";
-                                    }
-                                    startBtn.style.background = "#ffc107";
-                                    startBtn.style.color = "#212529";
-                                }
-                            } else if (txt.includes("AVOID")) {
-                                statusBox.style.background = "#ffe8d6";
-                                statusBox.style.color = "#b05206";
-                                if (startBtn) { startBtn.innerText = "Avoiding Obstacle..."; startBtn.style.background = "#fd7e14"; startBtn.style.color = "#fff"; }
-                            } else if (txt.includes("LOCKED") || txt.includes("ALIGN")) {
-                                statusBox.style.background = "#cce5ff";
-                                statusBox.style.color = "#004085";
-                                if (startBtn) { startBtn.innerText = "Boresight Locked..."; startBtn.style.background = "#007bff"; startBtn.style.color = "#fff"; }
-                            } else if (txt.includes("TRAVERS")) {
-                                statusBox.style.background = "#e2d9f3";
-                                statusBox.style.color = "#472175";
-                                if (startBtn) { startBtn.innerText = "Traversing Gate..."; startBtn.style.background = "#6f42c1"; startBtn.style.color = "#fff"; }
-                            } else if (txt.includes("COMPLETE")) {
-                                statusBox.style.background = "#d4edda";
-                                statusBox.style.color = "#155724";
-                                if (startBtn) { startBtn.innerText = "Mission Complete"; startBtn.style.background = "#28a745"; startBtn.style.color = "#fff"; }
-                            } else if (txt.includes("RUNNING")) {
-                                statusBox.style.background = "#d4edda";
-                                statusBox.style.color = "#155724";
-                                if (startBtn) { startBtn.innerText = "Mission Running"; startBtn.style.background = "#17a2b8"; startBtn.style.color = "#fff"; }
-                            } else {
-                                statusBox.style.background = "#e9ecef";
-                                statusBox.style.color = "#495057";
-                                if (startBtn) { startBtn.innerText = "Start Mission"; startBtn.style.background = "#28a745"; startBtn.style.color = "#fff"; }
-                            }
-                        } else if (data.autopilot_connected) {
-                            statusBox.innerHTML = '<span style="color:#28a745;">&#9679;</span> AUTOPILOT ACTIVE (Port 14551)';
-                            statusBox.style.background = "#d4edda";
-                            statusBox.style.color = "#155724";
-                        }
-                    }
+                    updateMissionBadge(data);
                 } catch (e) {
-                    console.error("Error processing telemetry:", e);
+                    console.error("Telemetry parse error:", e);
                 }
             };
 
             ws.onclose = () => {
-                console.warn("Simulation WebSocket closed. Retrying in 2 seconds...");
-                setTimeout(connectWebSocket, 2000);
+                setConnPill("pill-ws", false);
+                setConnPill("pill-ap", false);
+                setConnPill("pill-vis", false);
+                setTimeout(connectWebSocket, 1500);
             };
 
-            ws.onerror = (err) => {
-                console.error("Simulation WebSocket error:", err);
+            ws.onerror = () => {
+                setConnPill("pill-ws", false);
             };
         }
 
         connectWebSocket();
 
+        let activePresetName = "slalom";
+
+        function sendMissionConfig() {
+            if (IS_SPECTATOR) return;
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            const seq = [
+                shapes[document.getElementById("seq-1").value].shape,
+                shapes[document.getElementById("seq-2").value].shape,
+                shapes[document.getElementById("seq-3").value].shape
+            ];
+            const endAction = parseInt(document.getElementById("end-action").value, 10) || 0;
+            ws.send(JSON.stringify({
+                type: "mission_config",
+                preset: activePresetName,
+                sequence: seq,
+                end_action: endAction
+            }));
+        }
+
         function sendFollowerConfig() {
+            if (IS_SPECTATOR) return;
             const enabled = document.getElementById("noise-toggle").checked;
             const posNoise = parseFloat(document.getElementById("pos-noise").value);
             const yawNoise = parseFloat(document.getElementById("yaw-noise").value);
@@ -410,6 +1230,8 @@
             document.getElementById("lbl-tau").innerText = tau.toFixed(2) + " s";
             document.getElementById("lbl-drift-x").innerText = driftX.toFixed(2) + " m/s";
             document.getElementById("lbl-drift-y").innerText = driftY.toFixed(2) + " m/s";
+            document.getElementById("physics-summary").innerText =
+                enabled ? `σ=${posNoise.toFixed(2)}m, τ=${tau.toFixed(2)}s` : `Noise OFF, τ=${tau.toFixed(2)}s`;
 
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({
@@ -425,18 +1247,56 @@
         }
 
         function resetSim() {
-            const btn = document.getElementById("btn-start");
-            if (btn) {
-                btn.innerText = "Start Mission";
-                btn.style.background = "#28a745";
-                btn.style.color = "#fff";
-            }
+            if (IS_SPECTATOR) return;
+            clearTrail();
+            missionStartMs = null;
+            missionFinalSec = null;
+            document.getElementById("mission-timer").innerText = "0.0 s";
+            latestDetections = [];
+            latestCollision = null;
+            crashBannerDismissed = false;
+            const crashBanner = document.getElementById("crash-banner");
+            if (crashBanner) crashBanner.classList.remove("visible");
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "reset_sim" }));
             }
         }
 
+        function applyPreset(name) {
+            if (IS_SPECTATOR) return;
+            const p = PRESETS[name];
+            if (!p) return;
+            activePresetName = name;
+
+            document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+            const btn = document.getElementById(`preset-${name}`);
+            if (btn) btn.classList.add("active");
+
+            Object.entries(p.gates).forEach(([gKey, vals]) => {
+                Object.assign(shapes[gKey], vals);
+            });
+            syncShapeInputsFromState();
+
+            document.getElementById("seq-1").value = p.seq[0];
+            document.getElementById("seq-2").value = p.seq[1];
+            document.getElementById("seq-3").value = p.seq[2];
+            updateSequenceLabels();
+
+            document.getElementById("noise-toggle").checked = p.physics.noise;
+            document.getElementById("pos-noise").value = p.physics.pos;
+            document.getElementById("yaw-noise").value = p.physics.yaw;
+            document.getElementById("follower-tau").value = p.physics.tau;
+            document.getElementById("drift-x").value = p.physics.dx;
+            document.getElementById("drift-y").value = p.physics.dy;
+
+            resetSim();
+            sendFollowerConfig();
+            updateVisionGoals();
+            sendMissionConfig();
+        }
+
         function toggleVision() {
+            if (IS_SPECTATOR) return;
             const enabled = document.getElementById("vision-toggle").checked;
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "toggle", enabled: enabled }));
@@ -444,15 +1304,17 @@
         }
 
         function updateVisionGoals() {
+            if (IS_SPECTATOR) return;
             Object.keys(shapes).forEach(name => {
-                shapes[name].x = parseFloat(document.getElementById(`${name}-x`).value);
-                shapes[name].y = parseFloat(document.getElementById(`${name}-y`).value);
-                shapes[name].z = parseFloat(document.getElementById(`${name}-z`).value);
-                shapes[name].yaw = parseFloat(document.getElementById(`${name}-yaw`).value);
+                shapes[name].x = parseFloat(document.getElementById(`${name}-x`).value) || 0;
+                shapes[name].y = parseFloat(document.getElementById(`${name}-y`).value) || 0;
+                shapes[name].z = parseFloat(document.getElementById(`${name}-z`).value) || 1;
+                shapes[name].yaw = parseFloat(document.getElementById(`${name}-yaw`).value) || 0;
+                shapes[name].present = document.getElementById(`${name}-present`).checked;
             });
-            const goalsArray = Object.values(shapes).map(s => ({
-                id: s.id, shape: s.shape, x: s.x, y: s.y, z: s.z, yaw: s.yaw
-            }));
+            const goalsArray = Object.values(shapes)
+                .filter(s => s.present)
+                .map(s => ({ id: s.id, shape: s.shape, x: s.x, y: s.y, z: s.z, yaw: s.yaw }));
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "update_goals", goals: goalsArray }));
             }
@@ -460,15 +1322,12 @@
         }
 
         function updateVisionTags() {
+            if (IS_SPECTATOR) return;
             Object.keys(tags).forEach(name => {
-                const elX = document.getElementById(`${name}-x`);
-                const elY = document.getElementById(`${name}-y`);
-                const elZ = document.getElementById(`${name}-z`);
-                const elYaw = document.getElementById(`${name}-yaw`);
-                if (elX) tags[name].x = parseFloat(elX.value);
-                if (elY) tags[name].y = parseFloat(elY.value);
-                if (elZ) tags[name].z = parseFloat(elZ.value);
-                if (elYaw) tags[name].yaw = parseFloat(elYaw.value);
+                tags[name].x = parseFloat(document.getElementById(`${name}-x`).value) || 0;
+                tags[name].y = parseFloat(document.getElementById(`${name}-y`).value) || 0;
+                tags[name].z = parseFloat(document.getElementById(`${name}-z`).value) || 0.5;
+                tags[name].yaw = parseFloat(document.getElementById(`${name}-yaw`).value) || 0;
             });
             const tagsArray = Object.values(tags).map(t => ({
                 id: t.id, label: t.label, x: t.x, y: t.y, z: t.z, yaw: t.yaw, size: t.size
@@ -480,68 +1339,134 @@
         }
 
         function emergencyStop() {
+            if (IS_SPECTATOR) return;
             if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: "ui", command: 7 })); // UI_CMD_ESTOP
+                ws.send(JSON.stringify({ type: "ui", command: 7 }));
+            }
+        }
+
+        function landNow() {
+            if (IS_SPECTATOR) return;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "ui", command: 6 }));
             }
         }
 
         function sendUISequence() {
+            if (IS_SPECTATOR) return;
             if (!ws || ws.readyState !== WebSocket.OPEN) {
-                alert("Simulator WebSocket not connected yet. Please wait a moment.");
+                alert("Simulator WebSocket not connected yet.");
                 return;
             }
-
             const seq1 = document.getElementById("seq-1").value;
             const seq2 = document.getElementById("seq-2").value;
             const seq3 = document.getElementById("seq-3").value;
-            
-            const sequenceGoals = [
-                { id: shapes[seq1].id, shape: shapes[seq1].shape, x: shapes[seq1].x, y: shapes[seq1].y, z: shapes[seq1].z, yaw: shapes[seq1].yaw },
-                { id: shapes[seq2].id, shape: shapes[seq2].shape, x: shapes[seq2].x, y: shapes[seq2].y, z: shapes[seq2].z, yaw: shapes[seq2].yaw },
-                { id: shapes[seq3].id, shape: shapes[seq3].shape, x: shapes[seq3].x, y: shapes[seq3].y, z: shapes[seq3].z, yaw: shapes[seq3].yaw }
-            ];
+            const endAction = parseInt(document.getElementById("end-action").value, 10) || 0;
 
-            const btn = document.getElementById("btn-start");
-            if (btn) btn.innerText = "Starting...";
+            const sequenceGoals = [seq1, seq2, seq3].map(k => ({
+                id: shapes[k].id, shape: shapes[k].shape,
+                x: shapes[k].x, y: shapes[k].y, z: shapes[k].z, yaw: shapes[k].yaw
+            }));
 
-            ws.send(JSON.stringify({ type: "ui", command: 3, goals: sequenceGoals, end_action: 0 }));
+            missionStartMs = performance.now();
+            missionFinalSec = null;
+            ws.send(JSON.stringify({ type: "ui", command: 3, goals: sequenceGoals, end_action: endAction }));
+        }
+
+        function togglePip() {
+            const pip = document.getElementById("pip-container");
+            const btn = document.getElementById("pip-toggle-btn");
+            pip.classList.toggle("minimized");
+            btn.innerHTML = pip.classList.contains("minimized") ? "FPV +" : "FPV &ndash;";
         }
 
         // -------------------------------------------------------------------
         // Three.js 3D Visualizer Setup
         // -------------------------------------------------------------------
+        const canvasContainer = document.getElementById("canvas-container");
         const scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x1a1a24);
+        scene.background = new THREE.Color(0x0f172a);
 
-        const camera = new THREE.PerspectiveCamera(60, (window.innerWidth - 380) / window.innerHeight, 0.1, 100);
-        camera.position.set(-2, 3, 3);
+        const camera = new THREE.PerspectiveCamera(58, canvasContainer.clientWidth / canvasContainer.clientHeight, 0.1, 100);
+        camera.position.set(-1.35, 1.85, 2.05);
 
         const renderer = new THREE.WebGLRenderer({ antialias: true });
-        renderer.setSize(window.innerWidth - 380, window.innerHeight);
-        document.getElementById("canvas-container").appendChild(renderer.domElement);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(canvasContainer.clientWidth, canvasContainer.clientHeight);
+        canvasContainer.appendChild(renderer.domElement);
 
         const controls = new THREE.OrbitControls(camera, renderer.domElement);
-        controls.target.set(2, 1, 0);
+        controls.target.set(0.765, 0.85, 0);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
         controls.update();
 
-        const grid = new THREE.GridHelper(20, 20, 0x444466, 0x222233);
+        const grid = new THREE.GridHelper(6, 12, 0x334155, 0x1e293b);
         scene.add(grid);
 
-        // Drone True Model (Micro-racing drone scale: 12cm arm span, matching 0.06m physical collision radius)
+        // Wireframe containment net box: 6ft x 6ft x 6ft (1.83m cube) centered over arena
+        const netGroup = new THREE.Group();
+        const netCenter = {
+            x: (NET_BOUNDS.xMin + NET_BOUNDS.xMax) / 2,
+            y: (NET_BOUNDS.zMin + NET_BOUNDS.zMax) / 2,
+            z: -(NET_BOUNDS.yMin + NET_BOUNDS.yMax) / 2
+        };
+        netGroup.position.set(netCenter.x, netCenter.y, netCenter.z);
+
+        const netEdges = new THREE.LineSegments(
+            new THREE.EdgesGeometry(new THREE.BoxGeometry(NET_SIZE, NET_SIZE, NET_SIZE)),
+            new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.85 })
+        );
+        netGroup.add(netEdges);
+
+        const netMeshMat = new THREE.MeshBasicMaterial({
+            color: 0x64748b,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.22,
+            depthWrite: false
+        });
+        const halfNet = NET_SIZE / 2;
+        const netPanels = [
+            { pos: [0, halfNet, 0],  rot: [Math.PI / 2, 0, 0] }, // ceiling (+Z)
+            { pos: [halfNet, 0, 0],  rot: [0, Math.PI / 2, 0] }, // front wall (+X)
+            { pos: [-halfNet, 0, 0], rot: [0, Math.PI / 2, 0] }, // back wall (-X)
+            { pos: [0, 0, -halfNet], rot: [0, 0, 0] },           // left wall (+Y ROS)
+            { pos: [0, 0, halfNet],  rot: [0, 0, 0] }            // right wall (-Y ROS)
+        ];
+        netPanels.forEach(p => {
+            const panel = new THREE.Mesh(new THREE.PlaneGeometry(NET_SIZE, NET_SIZE, 18, 18), netMeshMat);
+            panel.position.set(p.pos[0], p.pos[1], p.pos[2]);
+            panel.rotation.set(p.rot[0], p.rot[1], p.rot[2]);
+            netGroup.add(panel);
+        });
+        scene.add(netGroup);
+
+        // Launchpad ring + origin triad at (0,0,0)
+        const padRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.18, 0.22, 32),
+            new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.7 })
+        );
+        padRing.rotation.x = -Math.PI / 2;
+        padRing.position.y = 0.004;
+        scene.add(padRing);
+        const originAxes = new THREE.AxesHelper(0.35);
+        scene.add(originAxes);
+
+        // Drone True Model (12cm micro-racing frame)
         const drone = new THREE.Group();
         drone.rotation.order = 'YZX';
         const bodyGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.02, 16);
-        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x28a745, roughness: 0.3 });
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.3 });
         drone.add(new THREE.Mesh(bodyGeo, bodyMat));
 
         const armGeo = new THREE.BoxGeometry(0.12, 0.008, 0.008);
-        const armMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+        const armMat = new THREE.MeshStandardMaterial({ color: 0x1e293b });
         const arm1 = new THREE.Mesh(armGeo, armMat); arm1.rotation.y = Math.PI / 4; drone.add(arm1);
         const arm2 = new THREE.Mesh(armGeo, armMat); arm2.rotation.y = -Math.PI / 4; drone.add(arm2);
 
-        // Rotor discs at arm tips (matching 12cm micro-drone scale)
         const propGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.002, 12);
-        const propMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.4 });
+        const propMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.5 });
         const pr = 0.042;
         [[pr, pr], [pr, -pr], [-pr, pr], [-pr, -pr]].forEach(([px, pz]) => {
             const prop = new THREE.Mesh(propGeo, propMat);
@@ -549,45 +1474,130 @@
             drone.add(prop);
         });
 
-        // FPV Camera mounted at the front nose of the drone, facing forward (+X direction)
+        // FPV Camera mounted at front nose (+0.18m X, +0.04m Z)
         const droneCamera = new THREE.PerspectiveCamera(70, 320 / 240, 0.05, 20);
         droneCamera.position.set(0.18, 0.04, 0);
         droneCamera.rotation.y = -Math.PI / 2;
         drone.add(droneCamera);
 
-        // Visualized Camera Frustum Cone (70 deg FOV)
-        // Apex starts at the camera lens (X=0.18), expanding forward into the world
+        // Camera FOV Frustum Wireframe Cone
         const fovGeo = new THREE.ConeGeometry(1.2, 2.5, 4, 1, true);
-        const fovMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.15 });
+        const fovMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true, transparent: true, opacity: 0.14 });
         const fovCone = new THREE.Mesh(fovGeo, fovMat);
         fovCone.rotation.z = Math.PI / 2;
         fovCone.rotation.x = Math.PI / 4;
         fovCone.position.set(1.43, 0.04, 0);
         drone.add(fovCone);
-
         scene.add(drone);
 
-        // Noisy Feedback Marker (Cyan wireframe sphere showing state estimation jitter)
-        const feedbackGeo = new THREE.SphereGeometry(0.08, 12, 12);
-        const feedbackMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.6 });
-        const feedbackMarker = new THREE.Mesh(feedbackGeo, feedbackMat);
+        // Noisy Feedback & Target Markers
+        const feedbackMarker = new THREE.Mesh(
+            new THREE.SphereGeometry(0.075, 12, 12),
+            new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.55 })
+        );
         scene.add(feedbackMarker);
 
-        // Autopilot Setpoint Target Marker (Orange glowing sphere)
-        const targetGeo = new THREE.SphereGeometry(0.06, 12, 12);
-        const targetMat = new THREE.MeshBasicMaterial({ color: 0xff9900 });
-        const targetMarker = new THREE.Mesh(targetGeo, targetMat);
+        const targetMarker = new THREE.Mesh(
+            new THREE.SphereGeometry(0.055, 12, 12),
+            new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+        );
         scene.add(targetMarker);
+
+        // Dashed vector from drone to active setpoint
+        const setpointLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+        const setpointLine = new THREE.Line(
+            setpointLineGeo,
+            new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.55 })
+        );
+        scene.add(setpointLine);
+
+        function updateSetpointLine() {
+            const posAttr = setpointLine.geometry.attributes.position;
+            posAttr.setXYZ(0, drone.position.x, drone.position.y, drone.position.z);
+            posAttr.setXYZ(1, targetMarker.position.x, targetMarker.position.y, targetMarker.position.z);
+            posAttr.needsUpdate = true;
+        }
+
+        // 3D Flight Trajectory Breadcrumb Trail
+        const MAX_TRAIL_PTS = 1500;
+        const trailPositions = new Float32Array(MAX_TRAIL_PTS * 3);
+        let trailCount = 0;
+        const trailGeo = new THREE.BufferGeometry();
+        trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+        trailGeo.setDrawRange(0, 0);
+        const trailLine = new THREE.Line(
+            trailGeo,
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 })
+        );
+        scene.add(trailLine);
+
+        function appendTrailPoint(tx, ty, tz) {
+            if (trailCount > 0) {
+                const i = (trailCount - 1) * 3;
+                const distSq = (tx - trailPositions[i]) ** 2 + (ty - trailPositions[i + 1]) ** 2 + (tz - trailPositions[i + 2]) ** 2;
+                if (distSq < 0.0009) return; // Sample every >= 3cm
+            }
+            if (trailCount >= MAX_TRAIL_PTS) {
+                trailPositions.copyWithin(0, 3);
+                trailCount = MAX_TRAIL_PTS - 1;
+            }
+            const idx = trailCount * 3;
+            trailPositions[idx] = tx;
+            trailPositions[idx + 1] = ty;
+            trailPositions[idx + 2] = tz;
+            trailCount++;
+            trailGeo.attributes.position.needsUpdate = true;
+            trailGeo.setDrawRange(0, trailCount);
+        }
+
+        function clearTrail() {
+            trailCount = 0;
+            trailGeo.setDrawRange(0, 0);
+        }
+
+        // Layer Visibility & Camera Mode Controls
+        const layerState = { trail: true, nogo: true, fov: true, tags: true, net: true };
+        let cameraMode = 'iso';
+
+        function toggleLayer(name) {
+            layerState[name] = !layerState[name];
+            const btn = document.getElementById(`lyr-${name}`);
+            if (btn) btn.classList.toggle("active", layerState[name]);
+            if (name === 'trail') trailLine.visible = layerState.trail;
+            if (name === 'nogo') nogoMeshes.forEach(m => m.visible = layerState.nogo);
+            if (name === 'fov') fovCone.visible = layerState.fov;
+            if (name === 'tags') tagMeshes.forEach(m => m.visible = layerState.tags);
+            if (name === 'net') netGroup.visible = layerState.net;
+        }
+
+        function setCameraMode(mode) {
+            cameraMode = mode;
+            ['iso', 'top', 'side', 'chase'].forEach(m => {
+                const b = document.getElementById(`cam-${m}`);
+                if (b) b.classList.toggle("active", m === mode);
+            });
+            if (mode === 'iso') {
+                camera.position.set(-1.35, 1.85, 2.05);
+                controls.target.set(0.765, 0.85, 0);
+            } else if (mode === 'top') {
+                camera.position.set(0.765, 3.8, 0.01);
+                controls.target.set(0.765, 0.0, 0);
+            } else if (mode === 'side') {
+                camera.position.set(0.765, 0.95, 3.1);
+                controls.target.set(0.765, 0.915, 0);
+            }
+            controls.update();
+        }
 
         // PiP Camera Renderer
         const pipRenderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
         pipRenderer.setSize(320, 240);
         document.getElementById("pip-three").appendChild(pipRenderer.domElement);
 
-        const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
         dirLight.position.set(5, 10, 5);
         scene.add(dirLight);
-        scene.add(new THREE.AmbientLight(0x606070));
+        scene.add(new THREE.AmbientLight(0x707070));
 
         let hoopMeshes = [];
         let nogoMeshes = [];
@@ -598,36 +1608,41 @@
             hoopMeshes = [];
             nogoMeshes = [];
             Object.values(shapes).forEach(s => {
+                if (!s.present) return;
                 const geometry = new THREE.TorusGeometry(s.radius || 0.20, 0.03, 16, s.segments);
-                if (s.segments === 3) {
-                    geometry.rotateZ(Math.PI / 2);
-                } else if (s.segments === 4) {
-                    geometry.rotateZ(Math.PI / 4);
-                }
-                const material = new THREE.MeshStandardMaterial({ color: s.color, roughness: 0.4 });
+                if (s.segments === 3) geometry.rotateZ(Math.PI / 2);
+                else if (s.segments === 4) geometry.rotateZ(Math.PI / 4);
+
+                const material = new THREE.MeshStandardMaterial({
+                    color: s.color,
+                    emissive: s.color,
+                    emissiveIntensity: 0.55,
+                    roughness: 0.85,
+                    metalness: 0.0
+                });
                 const torus = new THREE.Mesh(geometry, material);
                 torus.position.set(s.x, s.z, -s.y);
                 torus.rotation.y = s.yaw + Math.PI / 2;
-                torus.userData = { id: s.id, shape: s.shape };
                 scene.add(torus);
                 hoopMeshes.push(torus);
 
-                // Vertical mounting pylon from ground to hoop base
                 const hoopBottomY = s.z - (s.segments === 3 ? 0.205 : (s.segments === 4 ? 0.207 : 0.25));
                 const poleHeight = Math.max(0.1, hoopBottomY);
-                const poleGeo = new THREE.CylinderGeometry(0.015, 0.015, poleHeight, 12);
-                const poleMat = new THREE.MeshStandardMaterial({ color: 0x555566, roughness: 0.6 });
-                const pole = new THREE.Mesh(poleGeo, poleMat);
+                const pole = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.015, 0.015, poleHeight, 12),
+                    new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.6 })
+                );
                 pole.position.set(s.x, poleHeight / 2, -s.y);
                 scene.add(pole);
                 hoopMeshes.push(pole);
 
-                // No-Go Zone Keep-Out Boundary (0.55m buffer cylinder around physical gate)
-                const nogoGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.60, 20, 1, true);
-                const nogoMat = new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true, transparent: true, opacity: 0.18 });
-                const nogo = new THREE.Mesh(nogoGeo, nogoMat);
+                const nogo = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.55, 0.55, 0.60, 20, 1, true),
+                    new THREE.MeshBasicMaterial({ color: 0xef4444, wireframe: true, transparent: true, opacity: 0.16 })
+                );
                 nogo.position.set(s.x, s.z, -s.y);
                 nogo.rotation.y = s.yaw + Math.PI / 2;
+                nogo.visible = layerState.nogo;
                 scene.add(nogo);
                 nogoMeshes.push(nogo);
             });
@@ -637,23 +1652,12 @@
 
         function createAprilTagTexture(id) {
             const canvas = document.createElement('canvas');
-            canvas.width = 128;
-            canvas.height = 128;
+            canvas.width = 128; canvas.height = 128;
             const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 128, 128);
+            ctx.fillStyle = '#000000'; ctx.fillRect(10, 10, 108, 108);
+            ctx.fillStyle = '#ffffff'; ctx.fillRect(22, 22, 84, 84);
 
-            // White quiet zone margin
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, 128, 128);
-
-            // Outer solid black border (10px margin)
-            ctx.fillStyle = '#000000';
-            ctx.fillRect(10, 10, 108, 108);
-
-            // Inner white background (22px margin)
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(22, 22, 84, 84);
-
-            // 6x6 AprilTag data grid (each block is 14x14px from (22, 22))
             const seed = (id * 9301 + 49297) % 233280;
             for (let r = 0; r < 6; r++) {
                 for (let c = 0; c < 6; c++) {
@@ -662,18 +1666,10 @@
                     ctx.fillRect(22 + c * 14, 22 + r * 14, 14, 14);
                 }
             }
-
-            // High-contrast center ID badge
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-            ctx.fillRect(44, 48, 40, 32);
-            ctx.strokeStyle = '#00e5ff';
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(44, 48, 40, 32);
-            ctx.fillStyle = '#00e5ff';
-            ctx.font = 'bold 20px monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(`${id}`, 64, 64);
+            ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(44, 48, 40, 32);
+            ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 1.5; ctx.strokeRect(44, 48, 40, 32);
+            ctx.fillStyle = '#00e5ff'; ctx.font = 'bold 20px monospace';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(`${id}`, 64, 64);
 
             const texture = new THREE.CanvasTexture(canvas);
             texture.magFilter = THREE.NearestFilter;
@@ -683,29 +1679,17 @@
 
         function createTagLabelSprite(text) {
             const canvas = document.createElement('canvas');
-            canvas.width = 256;
-            canvas.height = 64;
+            canvas.width = 256; canvas.height = 64;
             const ctx = canvas.getContext('2d');
             ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-            if (ctx.roundRect) {
-                ctx.roundRect(4, 4, 248, 56, 8);
-                ctx.fill();
-            } else {
-                ctx.fillRect(4, 4, 248, 56);
-            }
-            ctx.strokeStyle = '#00e5ff';
-            ctx.lineWidth = 2;
-            ctx.stroke();
-            ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 18px monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(text, 128, 32);
+            if (ctx.roundRect) { ctx.roundRect(4, 4, 248, 56, 8); ctx.fill(); }
+            else { ctx.fillRect(4, 4, 248, 56); }
+            ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.stroke();
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 18px monospace';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, 128, 32);
 
-            const texture = new THREE.CanvasTexture(canvas);
-            const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
-            const sprite = new THREE.Sprite(spriteMat);
-            sprite.scale.set(0.40, 0.10, 1.0);
+            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true }));
+            sprite.scale.set(0.38, 0.095, 1.0);
             return sprite;
         }
 
@@ -717,251 +1701,180 @@
                 const tagGroup = new THREE.Group();
                 const sz = t.size || 0.16;
 
-                // Ground Stand Pole
-                const postGeo = new THREE.CylinderGeometry(0.012, 0.015, t.z, 12);
-                const postMat = new THREE.MeshStandardMaterial({ color: 0x333333, metalness: 0.6, roughness: 0.4 });
-                const post = new THREE.Mesh(postGeo, postMat);
-                post.position.set(0, -t.z / 2, 0);
-                tagGroup.add(post);
+                // Flush backing plate mounted directly against the inside surface of the net
+                tagGroup.add(new THREE.Mesh(
+                    new THREE.BoxGeometry(sz + 0.02, sz + 0.02, 0.008),
+                    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 })
+                ));
 
-                // Floor Base Ring
-                const baseGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.015, 16);
-                const baseMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.6 });
-                const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-                baseMesh.position.set(0, -t.z + 0.0075, 0);
-                tagGroup.add(baseMesh);
-
-                // Backing Mount Plate
-                const backGeo = new THREE.BoxGeometry(sz + 0.02, sz + 0.02, 0.008);
-                const backMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.5 });
-                const backPlate = new THREE.Mesh(backGeo, backMat);
-                tagGroup.add(backPlate);
-
-                // AprilTag Face
-                const tagGeo = new THREE.PlaneGeometry(sz, sz);
-                const tagMat = new THREE.MeshBasicMaterial({ 
-                    map: createAprilTagTexture(t.id),
-                    side: THREE.DoubleSide
-                });
-                const tagFace = new THREE.Mesh(tagGeo, tagMat);
+                const tagFace = new THREE.Mesh(
+                    new THREE.PlaneGeometry(sz, sz),
+                    new THREE.MeshBasicMaterial({ map: createAprilTagTexture(t.id), side: THREE.DoubleSide })
+                );
                 tagFace.position.set(0, 0, 0.005);
                 tagGroup.add(tagFace);
 
-                // Surveyed Fiducial Tri-Axis Helper (Red=X, Green=Y, Blue=Z)
                 const axes = new THREE.AxesHelper(0.12);
                 axes.position.set(0, 0, 0.006);
                 tagGroup.add(axes);
 
-                // Floating Survey Billboard Label
                 const labelSprite = createTagLabelSprite(`TAG ${t.id} (${sz}m)`);
                 labelSprite.position.set(0, sz / 2 + 0.08, 0);
                 tagGroup.add(labelSprite);
 
-                // Position and orientation in Three.js space:
                 tagGroup.position.set(t.x, t.z, -t.y);
                 tagGroup.rotation.y = (t.yaw || 0) - Math.PI / 2;
-                tagGroup.userData = { id: t.id, isTag: true };
-
+                tagGroup.visible = layerState.tags;
                 scene.add(tagGroup);
                 tagMeshes.push(tagGroup);
             });
         }
-        
-        updateVisionGoals();
-        updateVisionTags();
+
+        updateThreeJsHoops();
+        updateThreeJsTags();
+        updateSequenceLabels();
 
         let pipFrameCount = 0;
 
+        function drawHudCorners(ctx, cx, cy, sz, color, label) {
+            const hs = sz / 2;
+            const cl = Math.min(10, hs * 0.4);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.moveTo(cx - hs, cy - hs + cl); ctx.lineTo(cx - hs, cy - hs); ctx.lineTo(cx - hs + cl, cy - hs);
+            ctx.moveTo(cx + hs - cl, cy - hs); ctx.lineTo(cx + hs, cy - hs); ctx.lineTo(cx + hs, cy - hs + cl);
+            ctx.moveTo(cx - hs, cy + hs - cl); ctx.lineTo(cx - hs, cy + hs); ctx.lineTo(cx - hs + cl, cy + hs);
+            ctx.moveTo(cx + hs - cl, cy + hs); ctx.lineTo(cx + hs, cy + hs); ctx.lineTo(cx + hs, cy + hs - cl);
+            ctx.stroke();
+
+            ctx.fillStyle = color;
+            ctx.fillRect(cx - 2, cy - 2, 4, 4);
+
+            ctx.font = "10px monospace";
+            ctx.fillStyle = "rgba(0,0,0,0.72)";
+            ctx.fillRect(cx - hs, cy - hs - 15, Math.max(90, label.length * 6.4), 13);
+            ctx.fillStyle = color;
+            ctx.fillText(label, cx - hs + 2, cy - hs - 4);
+        }
+
         function updateVision() {
-            // Temporarily hide drone body, frustum cone, and tracking markers
             drone.visible = false;
-            if (fovCone) fovCone.visible = false;
-            if (feedbackMarker) feedbackMarker.visible = false;
-            if (targetMarker) targetMarker.visible = false;
-
-            // HIDE RED ZONES (No-Go Keep-Out Zones) in the FPV camera view
+            fovCone.visible = false;
+            netGroup.visible = false;
+            padRing.visible = false;
+            originAxes.visible = false;
+            feedbackMarker.visible = false;
+            targetMarker.visible = false;
+            setpointLine.visible = false;
+            trailLine.visible = false;
             nogoMeshes.forEach(m => m.visible = false);
+            tagMeshes.forEach(tg => tg.children.forEach(c => {
+                if (c instanceof THREE.AxesHelper || c instanceof THREE.Sprite) c.visible = false;
+            }));
 
-            // HIDE synthetic debug helpers on tags (AxesHelper and billboard label sprites)
-            tagMeshes.forEach(tg => {
-                tg.children.forEach(c => {
-                    if (c instanceof THREE.AxesHelper || c instanceof THREE.Sprite) {
-                        c.visible = false;
-                    }
-                });
-            });
-
-            // Clean physical camera rendering
             pipRenderer.render(scene, droneCamera);
 
-            // Restore visibility for main 3D arena visualizer
             drone.visible = true;
-            if (fovCone) fovCone.visible = true;
-            if (feedbackMarker) feedbackMarker.visible = true;
-            if (targetMarker) targetMarker.visible = true;
-            nogoMeshes.forEach(m => m.visible = true);
-            tagMeshes.forEach(tg => {
-                tg.children.forEach(c => {
-                    if (c instanceof THREE.AxesHelper || c instanceof THREE.Sprite) {
-                        c.visible = true;
-                    }
-                });
-            });
+            fovCone.visible = layerState.fov;
+            netGroup.visible = layerState.net;
+            padRing.visible = true;
+            originAxes.visible = true;
+            feedbackMarker.visible = true;
+            targetMarker.visible = true;
+            setpointLine.visible = true;
+            trailLine.visible = layerState.trail;
+            nogoMeshes.forEach(m => m.visible = layerState.nogo);
+            tagMeshes.forEach(tg => tg.children.forEach(c => {
+                if (c instanceof THREE.AxesHelper || c instanceof THREE.Sprite) c.visible = true;
+            }));
 
-            // Pipe clean PiP camera view into backend vision processing script (~15-20 FPS)
             pipFrameCount++;
-            if (pipFrameCount % 2 === 0 && ws && ws.readyState === WebSocket.OPEN) {
+            if (!IS_SPECTATOR && pipFrameCount % 2 === 0 && ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 262144) {
                 try {
                     const frameJpeg = pipRenderer.domElement.toDataURL("image/jpeg", 0.80);
-                    ws.send(JSON.stringify({
-                        type: "pip_frame",
-                        frame: frameJpeg
-                    }));
-                } catch (e) {
-                    // ignore dropped frame
-                }
+                    ws.send(JSON.stringify({ type: "pip_frame", frame: frameJpeg }));
+                } catch (e) {}
             }
 
-            // Render FPV HUD reticle and dynamic vision detection bounding boxes
             const canvas = document.getElementById("pip-overlay");
-            if (canvas) {
-                const ctx = canvas.getContext("2d");
-                ctx.clearRect(0, 0, 320, 240);
-                
-                // Central crosshairs
-                ctx.strokeStyle = "rgba(0, 255, 120, 0.75)";
-                ctx.lineWidth = 1.5;
-                ctx.beginPath();
-                ctx.moveTo(140, 120); ctx.lineTo(180, 120);
-                ctx.moveTo(160, 100); ctx.lineTo(160, 140);
-                ctx.stroke();
+            if (!canvas) return;
+            const ctx = canvas.getContext("2d");
+            ctx.clearRect(0, 0, 320, 240);
 
-                // Center reticle ring
-                ctx.strokeStyle = "rgba(0, 255, 120, 0.4)";
-                ctx.beginPath();
-                ctx.arc(160, 120, 18, 0, 2 * Math.PI);
-                ctx.stroke();
+            // Reticle
+            ctx.strokeStyle = "rgba(34, 197, 94, 0.7)";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(142, 120); ctx.lineTo(178, 120);
+            ctx.moveTo(160, 102); ctx.lineTo(160, 138);
+            ctx.stroke();
+            ctx.strokeStyle = "rgba(34, 197, 94, 0.35)";
+            ctx.beginPath(); ctx.arc(160, 120, 16, 0, 2 * Math.PI); ctx.stroke();
 
-                // Dynamic target recognition bounding boxes gathered by vision
-                if (latestDetections && latestDetections.length > 0) {
-                    latestDetections.forEach(det => {
-                        const cx = det.u;
-                        const cy = det.v;
-                        const sz = det.box_size || 40;
-                        const hs = sz / 2;
-                        const cl = Math.min(10, hs * 0.4);
+            if (latestDetections && latestDetections.length > 0) {
+                latestDetections.forEach(det => {
+                    const sName = (SHAPE_NAMES[det.shape] || "GATE").toUpperCase();
+                    const dStr = typeof det.dist === "number" ? `${det.dist.toFixed(2)}m` : "";
+                    drawHudCorners(ctx, det.u, det.v, det.box_size || 48, "#22c55e", `[${sName}] ${dStr}`);
+                });
+            }
 
-                        // Corner brackets
-                        ctx.strokeStyle = "#00ff66";
-                        ctx.lineWidth = 2.0;
-                        ctx.beginPath();
-                        // Top-left
-                        ctx.moveTo(cx - hs, cy - hs + cl); ctx.lineTo(cx - hs, cy - hs); ctx.lineTo(cx - hs + cl, cy - hs);
-                        // Top-right
-                        ctx.moveTo(cx + hs - cl, cy - hs); ctx.lineTo(cx + hs, cy - hs); ctx.lineTo(cx + hs, cy - hs + cl);
-                        // Bottom-left
-                        ctx.moveTo(cx - hs, cy + hs - cl); ctx.lineTo(cx - hs, cy + hs); ctx.lineTo(cx - hs + cl, cy + hs);
-                        // Bottom-right
-                        ctx.moveTo(cx + hs - cl, cy + hs); ctx.lineTo(cx + hs, cy + hs); ctx.lineTo(cx + hs, cy + hs - cl);
-                        ctx.stroke();
+            if (latestTagDetections && latestTagDetections.length > 0) {
+                latestTagDetections.forEach(td => {
+                    drawHudCorners(ctx, td.u, td.v, td.box_size || 35, "#38bdf8", `[TAG ${td.id}] ${td.dist}m`);
+                });
+            }
 
-                        // Centroid dot
-                        ctx.fillStyle = "#00ff66";
-                        ctx.fillRect(cx - 2, cy - 2, 4, 4);
+            ctx.font = "10.5px monospace";
+            ctx.fillStyle = "rgba(34, 197, 94, 0.9)";
+            ctx.fillText("CAM 0: FPV NOSE", 10, 16);
+            if (latestDetections && latestDetections.length > 0) {
+                ctx.fillStyle = "#4ade80";
+                ctx.fillText(`LOCK: ${latestDetections.length} GATE(S)`, 10, 30);
+            } else {
+                ctx.fillStyle = "#fbbf24";
+                ctx.fillText("SCAN: NO GATE IN FOV", 10, 30);
+            }
 
-                        // Label
-                        const sName = det.shape === 1 ? "CIRCLE" : (det.shape === 2 ? "TRIANGLE" : "SQUARE");
-                        ctx.font = "10px monospace";
-                        ctx.fillStyle = "rgba(0,0,0,0.65)";
-                        ctx.fillRect(cx - hs, cy - hs - 15, 105, 13);
-                        ctx.fillStyle = "#00ff66";
-                        ctx.fillText(`[${sName}] ${det.dist}m`, cx - hs + 2, cy - hs - 4);
-                    });
-                }
-
-                // AprilTag detections gathered by vision
-                if (latestTagDetections && latestTagDetections.length > 0) {
-                    latestTagDetections.forEach(td => {
-                        const cx = td.u;
-                        const cy = td.v;
-                        const sz = td.box_size || 35;
-                        const hs = sz / 2;
-                        const cl = Math.min(8, hs * 0.4);
-
-                        // Cyan corner brackets
-                        ctx.strokeStyle = "#00e5ff";
-                        ctx.lineWidth = 2.0;
-                        ctx.beginPath();
-                        ctx.moveTo(cx - hs, cy - hs + cl); ctx.lineTo(cx - hs, cy - hs); ctx.lineTo(cx - hs + cl, cy - hs);
-                        ctx.moveTo(cx + hs - cl, cy - hs); ctx.lineTo(cx + hs, cy - hs); ctx.lineTo(cx + hs, cy - hs + cl);
-                        ctx.moveTo(cx - hs, cy + hs - cl); ctx.lineTo(cx - hs, cy + hs); ctx.lineTo(cx - hs + cl, cy + hs);
-                        ctx.moveTo(cx + hs - cl, cy + hs); ctx.lineTo(cx + hs, cy + hs); ctx.lineTo(cx + hs, cy + hs - cl);
-                        ctx.stroke();
-
-                        // Centroid dot
-                        ctx.fillStyle = "#00e5ff";
-                        ctx.fillRect(cx - 2, cy - 2, 4, 4);
-
-                        // Tag label badge
-                        ctx.font = "10px monospace";
-                        ctx.fillStyle = "rgba(0,0,0,0.75)";
-                        ctx.fillRect(cx - hs, cy - hs - 15, 96, 13);
-                        ctx.fillStyle = "#00e5ff";
-                        ctx.fillText(`[TAG ${td.id}] ${td.dist}m`, cx - hs + 2, cy - hs - 4);
-                    });
-                }
-
-                // FPV HUD status text
-                ctx.font = "11px monospace";
-                ctx.fillStyle = "rgba(0, 255, 120, 0.9)";
-                ctx.fillText("CAM 0: FPV NOSE FORWARD", 10, 18);
-                if (latestDetections && latestDetections.length > 0) {
-                    ctx.fillStyle = "#00ff66";
-                    ctx.fillText(`LOCK: ${latestDetections.length} GATE(S) IN FOV`, 10, 32);
-                } else {
-                    ctx.fillStyle = "#ffc107";
-                    ctx.fillText("SEARCH: NO GATE IN FOV", 10, 32);
-                }
-
-                let hudY = 46;
-                if (latestTagDetections && latestTagDetections.length > 0) {
-                    ctx.fillStyle = "#00e5ff";
-                    ctx.fillText(`FIDUCIALS: ${latestTagDetections.length} APRILTAG(S) TRACKED`, 10, hudY);
-                    hudY += 14;
-                }
-
-                if (latestEstimates && latestEstimates.length > 0) {
-                    const estSummary = latestEstimates.map(e => {
-                        const sShort = e.state === 2 ? "LOCK" : (e.state === 3 ? "MEM" : (e.state === 1 ? "CONV" : "SRCH"));
-                        const sName = e.shape === 1 ? "C" : (e.shape === 2 ? "T" : "S");
-                        return `${sName}:${sShort}(${Math.round(e.confidence*100)}%)`;
-                    }).join(" ");
-                    ctx.fillStyle = "#ffb74d";
-                    ctx.fillText(`FILTER/MEM: ${estSummary}`, 10, hudY);
-                    hudY += 14;
-                }
-
-                if (latestCollision && latestCollision.collision) {
-                    ctx.fillStyle = "#ff3333";
-                    ctx.font = "bold 12px monospace";
-                    ctx.fillText("ALERT: COLLISION DETECTED!", 10, hudY);
-                }
+            if (latestCollision && latestCollision.collision) {
+                ctx.fillStyle = "#ef4444";
+                ctx.font = "bold 11.5px monospace";
+                ctx.fillText("ALERT: COLLISION / E-STOP", 10, 46);
             }
         }
         setInterval(updateVision, 33);
 
         function animate() {
             requestAnimationFrame(animate);
+            if (cameraMode === 'chase') {
+                const desiredTarget = drone.position;
+                const yaw = latestDronePose.yaw || 0;
+                const desiredCam = new THREE.Vector3(
+                    drone.position.x - Math.cos(yaw) * 1.4,
+                    drone.position.y + 0.75,
+                    drone.position.z + Math.sin(yaw) * 1.4
+                );
+                camera.position.lerp(desiredCam, 0.08);
+                controls.target.lerp(desiredTarget, 0.15);
+            }
             controls.update();
             renderer.render(scene, camera);
         }
         animate();
 
-        window.addEventListener('resize', () => {
-            camera.aspect = (window.innerWidth - 380) / window.innerHeight;
+        function handleResize() {
+            const w = canvasContainer.clientWidth;
+            const h = canvasContainer.clientHeight;
+            if (w <= 0 || h <= 0) return;
+            camera.aspect = w / h;
             camera.updateProjectionMatrix();
-            renderer.setSize(window.innerWidth - 380, window.innerHeight);
-        });
+            renderer.setSize(w, h);
+        }
+        window.addEventListener('resize', handleResize);
+        if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(handleResize).observe(canvasContainer);
+        }
     </script>
 </body>
 </html>

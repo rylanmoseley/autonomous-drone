@@ -36,3 +36,44 @@ TEST(ObstacleAvoidanceTest, RepulsionForcesAndOffsets) {
     EXPECT_GT(std::hypot(apf_vx, apf_vy), 0.1);
     EXPECT_GT(std::hypot(off_x, off_y), 0.05);
 }
+
+TEST(ObstacleAvoidanceTest, SafeTransitTargetDetoursAroundBlockingGate) {
+    ObstacleAvoidancePotentialField apf;
+    std::vector<ObstacleAvoidancePotentialField::Obstacle> obstacles = {
+        {0.77,  0.00, 0.95, 2}, // Triangle gate blocking direct transit
+        {0.77, -0.60, 0.95, 1}  // Adjacent Circle gate
+    };
+
+    // Drone at (0.05, 0.02) trying to transit across Triangle toward (1.50, 0.00)
+    Pose current = {0.05, 0.02, 0.95, 0.0, 0.0, 0.0, 0.0, 1.0};
+    Pose desired = {1.50, 0.00, 0.95, 0.0, 0.0, 0.0, 0.0, 1.0};
+
+    auto plan = apf.computeSafeTransitTarget(current, desired, obstacles);
+    EXPECT_TRUE(plan.is_bypass_active);
+
+    // Detour segment must not intersect either obstacle exclusion cylinder
+    EXPECT_FALSE(apf.checkSegmentExclusionIntersection(current, plan.target_pose, obstacles, 0.50));
+    for (const auto& obs : obstacles) {
+        EXPECT_GE(std::hypot(plan.target_pose.x - obs.x, plan.target_pose.y - obs.y), 0.55);
+    }
+}
+
+TEST(ObstacleAvoidanceTest, SafeTransitTargetHandlesTightThreeGateCluster) {
+    ObstacleAvoidancePotentialField apf;
+    // Three gates packed side-by-side in the 1.83m enclosure (0.60m spacing)
+    std::vector<ObstacleAvoidancePotentialField::Obstacle> obstacles = {
+        {0.77, -0.60, 0.95, 1},
+        {0.77,  0.00, 0.95, 2},
+        {0.77,  0.60, 0.95, 3}
+    };
+
+    // Drone on -X side attempting to cross directly over Triangle (0.77, 0.00) toward (2.00, 0.00)
+    Pose current = {0.05, 0.00, 0.95, 0.0, 0.0, 0.0, 0.0, 1.0};
+    Pose desired = {2.00, 0.00, 0.95, 0.0, 0.0, 0.0, 0.0, 1.0};
+
+    auto plan = apf.computeSafeTransitTarget(current, desired, obstacles);
+    EXPECT_TRUE(plan.is_bypass_active);
+
+    // Must not command a straight line through any gate in the cluster
+    EXPECT_FALSE(apf.checkSegmentExclusionIntersection(current, plan.target_pose, obstacles, 0.42));
+}

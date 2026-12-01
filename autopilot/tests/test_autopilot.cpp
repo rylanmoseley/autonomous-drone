@@ -1339,3 +1339,129 @@ TEST(AutopilotTest, GoalSeekModeNavigatesToUnsurveyedSpaceWhenTargetMissing) {
     EXPECT_TRUE(std::abs(cmd_seek.target_y) > 0.5 || cmd_seek.target_x > 2.5);
 }
 
+// 23. Verify Losing Tracking Out in Arena Does Not Return to (0, 0) / Launchpad
+TEST(AutopilotTest, GoalSeekOutInArenaDoesNotReturnToLaunchpad) {
+    AutopilotNode node;
+    UICommandPacket cmd_pkt = {};
+    cmd_pkt.msg_type = MSG_TYPE_UI_CMD;
+    cmd_pkt.command = UI_CMD_START_MISSION;
+    cmd_pkt.sequence_length = 1;
+    cmd_pkt.goal_sequence[0] = SHAPE_TRIANGLE;
+    cmd_pkt.end_action = MISSION_END_LAND;
+    node.handleCommand(cmd_pkt);
+
+    // Takeoff at origin, then place drone out in the arena near x = 1.4
+    Pose origin{0.0, 0.0, 1.0, 0, 0, 0, 0, 1.0};
+    double dt = 0.05;
+    node.tick(origin, dt);
+
+    // 1. Heartbeats (VISION_ERR_CAMERA_TIMEOUT) and close-up misses (<0.85m) must not erase tracked gate
+    Pose near_gate{1.85, 0.0, 1.0, 0, 0, 0, 0, 1.0};
+    node.updateTelemetry(near_gate);
+    VisionPacket gate_pkt{};
+    gate_pkt.msg_type = MSG_TYPE_VISION;
+    gate_pkt.num_goals_reported = 1;
+    gate_pkt.goals[0].shape_type = SHAPE_TRIANGLE;
+    gate_pkt.goals[0].is_detected = 1;
+    gate_pkt.goals[0].num_hypotheses = 1;
+    gate_pkt.goals[0].hypotheses[0].position_cam = {0.0f, 0.0f, 0.47f}; // cam@2.03 -> gate@2.50 (0.65m from drone)
+    gate_pkt.goals[0].hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
+    gate_pkt.goals[0].hypotheses[0].confidence = 0.95f;
+    node.handleVisionPacket(gate_pkt, 1.0);
+
+    VisionPacket hb_pkt{};
+    hb_pkt.msg_type = MSG_TYPE_VISION;
+    hb_pkt.error_state = VISION_ERR_CAMERA_TIMEOUT;
+    for (int i = 0; i < 15; ++i) {
+        node.handleVisionPacket(hb_pkt, 1.1 + i * dt);
+    }
+    TrackedGoal tg;
+    EXPECT_TRUE(node.getEstimator().getLastKnownEstimate(SHAPE_TRIANGLE, tg));
+
+    // 2. When gate is genuinely cleared while out in arena (x > 1.0), GOAL_SEEK must search
+    //    arena sectors rather than flying backward toward (0.5, 0.0) / launchpad.
+    node.getEstimator().clearGoal(SHAPE_TRIANGLE);
+    node.getNegativeSurveyTracker().markRegionSurveyed(2.0, 0.0, 1.0, 0.80);
+    Pose arena_pose{1.4, 0.0, 1.0, 0, 0, 0, 0, 1.0};
+    for (int i = 0; i < 65; ++i) {
+        FlightCommand cmd = node.tick(arena_pose, dt);
+        EXPECT_TRUE(cmd.enable);
+        if (i >= 60) {
+            EXPECT_GT(cmd.target_x, 1.4);
+        }
+    }
+}
+
+// 24. Verify GOAL_SEEK detours cleanly around known non-target gates both when transiting
+//     to a distant stale goal standoff and when seeking unsurveyed sectors.
+TEST(AutopilotTest, GoalSeekDetoursAroundOtherGates) {
+    AutopilotNode node;
+    UICommandPacket cmd_pkt = {};
+    cmd_pkt.msg_type = MSG_TYPE_UI_CMD;
+    cmd_pkt.command = UI_CMD_START_MISSION;
+    cmd_pkt.sequence_length = 2;
+    cmd_pkt.goal_sequence[0] = SHAPE_SQUARE;
+    cmd_pkt.goal_sequence[1] = SHAPE_CIRCLE;
+    cmd_pkt.end_action = MISSION_END_HOVER;
+    node.handleCommand(cmd_pkt);
+
+    double dt = 0.05;
+    Pose cur = {0.0, -0.60, 0.95, 0, 0, 0, 0, 1.0};
+
+    // Known Triangle at (0.80, 0.00) directly between cur and Square standoff (1.55, 0.60)
+    VisionPacket v_pkt = {};
+    v_pkt.msg_type = MSG_TYPE_VISION;
+    v_pkt.num_goals_reported = 2;
+    v_pkt.goals[0].shape_type = SHAPE_TRIANGLE;
+    v_pkt.goals[0].is_detected = 1;
+    v_pkt.goals[0].num_hypotheses = 1;
+    v_pkt.goals[0].hypotheses[0].position_cam = {0.80f, 0.00f, 0.95f};
+    v_pkt.goals[0].hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
+    v_pkt.goals[0].hypotheses[0].confidence = 0.95f;
+
+    v_pkt.goals[1].shape_type = SHAPE_SQUARE;
+    v_pkt.goals[1].is_detected = 1;
+    v_pkt.goals[1].num_hypotheses = 1;
+    v_pkt.goals[1].hypotheses[0].position_cam = {0.80f, 0.60f, 0.95f};
+    v_pkt.goals[1].hypotheses[0].orientation_cam = {1.0f, 0.0f, 0.0f, 0.0f};
+    v_pkt.goals[1].hypotheses[0].confidence = 0.95f;
+
+    node.getEstimator().updateEstimates(v_pkt, 1.0);
+    node.tick(cur, dt); // Takeoff -> PATH_FOLLOWING
+
+    // Lose active detection of Square so Autopilot enters GOAL_SEEK stale transit toward Square
+    v_pkt.goals[1].is_detected = 0;
+    node.getEstimator().updateEstimates(v_pkt, 1.2);
+    // Walk cur from (0.05, -0.60) -> segment to (1.55, 0.60) passes directly over Triangle (0.80, 0.00)
+    cur.x = 0.05;
+    cur.y = -0.60;
+    for (int i = 0; i < 40; ++i) {
+        FlightCommand cmd = node.tick(cur, dt);
+        EXPECT_TRUE(cmd.enable);
+        double dx = cmd.target_x - cur.x;
+        double dy = cmd.target_y - cur.y;
+        double d = std::hypot(dx, dy);
+        if (d > 1e-4) {
+            cur.x += std::min(d, 0.08) * (dx / d);
+            cur.y += std::min(d, 0.08) * (dy / d);
+        }
+        // Must never enter Triangle's 0.45m frame exclusion zone while transiting
+        EXPECT_GE(std::hypot(cur.x - 0.80, cur.y - 0.00), 0.45);
+    }
+
+    // Also verify missing-target GOAL_SEEK (seek_ticks > 60) avoids Triangle when flying to unsurveyed waypoints
+    node.getEstimator().clearGoal(SHAPE_SQUARE);
+    Pose search_start = {0.0, 0.0, 0.95, 0, 0, 0, 0, 1.0};
+    for (int i = 0; i < 85; ++i) {
+        FlightCommand cmd = node.tick(search_start, dt);
+        double dx = cmd.target_x - search_start.x;
+        double dy = cmd.target_y - search_start.y;
+        double d = std::hypot(dx, dy);
+        if (d > 1e-4) {
+            search_start.x += std::min(d, 0.08) * (dx / d);
+            search_start.y += std::min(d, 0.08) * (dy / d);
+        }
+        EXPECT_GE(std::hypot(search_start.x - 0.80, search_start.y - 0.00), 0.45);
+    }
+}
+

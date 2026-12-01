@@ -40,6 +40,7 @@ void commandInPlaceSearchSweep(AutopilotNode& node,
                                const Pose& current_pose,
                                uint8_t target_shape,
                                double dt,
+                               double yaw_rate_cmd,
                                FlightCommand& cmd) {
     double apf_vx = 0.0, apf_vy = 0.0, apf_off_x = 0.0, apf_off_y = 0.0;
     node.computeNonTargetRepulsion(current_pose, target_shape, 0.0, 0.0,
@@ -48,7 +49,7 @@ void commandInPlaceSearchSweep(AutopilotNode& node,
     cmd.target_x = current_pose.x + apf_off_x;
     cmd.target_y = current_pose.y + apf_off_y;
     cmd.target_z = current_pose.z;
-    cmd.target_yaw = current_pose.yaw + 0.35 * dt;
+    cmd.target_yaw = current_pose.yaw + yaw_rate_cmd * dt;
 }
 
 } // namespace
@@ -164,6 +165,7 @@ void AutopilotNode::handleUICommand(const UICommandPacket& pkt, const struct soc
             if (!state_machine.isArmed()) {
                 sequencer.reset();
                 estimator.reset();
+                negative_tracker.reset();
                 planner.reset();
             }
             break;
@@ -268,36 +270,90 @@ void AutopilotNode::handleVisionPacket(const VisionPacket& pkt, double current_t
         cur = fcu.getTelemetry().current_pose;
     }
 
-    VisionPacket transformed_pkt = PerceptionCoordinator::transformVisionGoals(pkt, cur);
-    estimator.updateEstimates(transformed_pkt, current_time);
+    // Reject vision detections captured while yaw-slewing rapidly so async frame
+    // transport latency does not project stale camera observations into skewed world coords.
+    // During GOAL_SEEK without an active target, allow observations at sweep speeds so
+    // initial/inter-gate scans lock onto off-axis or rear gates, then settle in PATH_FOLLOWING.
+    const bool allow_seek_scan =
+        (state_machine.getState() == FlightState::FLIGHT_STATE_GOAL_SEEK && !has_active_target);
+    if (!isAttitudeSlewing() || allow_seek_scan) {
+        VisionPacket transformed_pkt = PerceptionCoordinator::transformVisionGoals(pkt, cur);
 
-    // Negative measurement evaluation: check if an expected target goal is absent within unobstructed frustum
-    uint8_t target_shape = sequencer.getCurrentTargetShape();
-    if (target_shape != SHAPE_NONE && (sequencer.goal_phase == 0 || state == FlightState::FLIGHT_STATE_GOAL_SEEK)) {
-        TrackedGoal stale_g;
-        if (estimator.getLastKnownEstimate(target_shape, stale_g)) {
-            bool is_detected = false;
-            for (uint8_t i = 0; i < pkt.num_goals_reported; ++i) {
-                if (pkt.goals[i].shape_type == target_shape && pkt.goals[i].is_detected) {
-                    is_detected = true;
-                    break;
+        // Preserve reliable gate yaw across transit roll/pitch (which skews 2D contour
+        // left/right asymmetry) and across head-on identity alignment views of yawed gates.
+        bool level_attitude = (std::abs(cur.roll) < 0.02 && std::abs(cur.pitch) < 0.03);
+        for (uint8_t i = 0; i < transformed_pkt.num_goals_reported && i < 3; ++i) {
+            const GoalMeasurement& raw_gm = pkt.goals[i];
+            GoalMeasurement& tr_gm = transformed_pkt.goals[i];
+            if (raw_gm.is_detected && raw_gm.num_hypotheses > 0 && tr_gm.is_detected && tr_gm.num_hypotheses > 0) {
+                const Quatf& q_raw = raw_gm.hypotheses[0].orientation_cam;
+                bool is_cam_id = (std::abs(q_raw.w - 1.0f) < 1e-4f &&
+                                  std::abs(q_raw.x) < 1e-4f &&
+                                  std::abs(q_raw.y) < 1e-4f &&
+                                  std::abs(q_raw.z) < 1e-4f);
+                TrackedGoal existing;
+                bool has_existing = estimator.getLastKnownEstimate(raw_gm.shape_type, existing);
+                if (!level_attitude) {
+                    double keep_yaw = has_existing ? existing.pose.yaw : 0.0;
+                    tr_gm.hypotheses[0].orientation_cam = Quatf{
+                        static_cast<float>(std::cos(keep_yaw * 0.5)),
+                        0.0f, 0.0f,
+                        static_cast<float>(std::sin(keep_yaw * 0.5))};
+                } else if (is_cam_id && has_existing &&
+                           std::abs(existing.pose.yaw) > 0.12 &&
+                           std::abs(std::cos(cur.yaw - existing.pose.yaw)) > 0.85) {
+                    tr_gm.hypotheses[0].orientation_cam = Quatf{
+                        static_cast<float>(std::cos(existing.pose.yaw * 0.5)),
+                        0.0f, 0.0f,
+                        static_cast<float>(std::sin(existing.pose.yaw * 0.5))};
                 }
             }
-            std::vector<PathPlanner::Obstacle> obstacles = collectNonTargetObstacles(estimator, target_shape);
-            Vec3f expected{static_cast<float>(stale_g.pose.x),
-                           static_cast<float>(stale_g.pose.y),
-                           static_cast<float>(stale_g.pose.z)};
-            bool in_frustum = negative_tracker.isPositionInFrustum(cur, expected, obstacles);
-            bool invalidated = negative_tracker.recordObservation(
-                target_shape, is_detected, in_frustum, expected, current_time);
-            if (invalidated) {
-                estimator.clearGoal(target_shape);
-                has_active_target = false;
-                has_orthogonal_path_ = false;
-                if (state == FlightState::FLIGHT_STATE_PATH_FOLLOWING) {
-                    state_machine.setState(FlightState::FLIGHT_STATE_GOAL_SEEK);
-                    state = state_machine.getState();
-                    sequencer.seek_ticks = 0;
+        }
+
+        estimator.updateEstimates(transformed_pkt, current_time);
+
+        uint8_t target_shape = sequencer.getCurrentTargetShape();
+        for (uint8_t i = 0; i < transformed_pkt.num_goals_reported && i < 3; ++i) {
+            if (transformed_pkt.goals[i].shape_type == target_shape && transformed_pkt.goals[i].is_detected) {
+                post_slew_settled_updates_.fetch_add(1);
+                break;
+            }
+        }
+
+        // Negative measurement evaluation: check if an expected target goal is absent within unobstructed frustum.
+        // Skip AprilTag-only telemetry packets (num_goals_reported == 0 && num_tags_detected > 0) and idle vision
+        // heartbeats (VISION_ERR_CAMERA_TIMEOUT) so non-camera/stale packets do not erase valid gate hypotheses.
+        if (target_shape != SHAPE_NONE &&
+            (pkt.error_state & VISION_ERR_CAMERA_TIMEOUT) == 0 &&
+            (pkt.num_goals_reported > 0 || pkt.num_tags_detected == 0) &&
+            (sequencer.goal_phase == 0 || state == FlightState::FLIGHT_STATE_GOAL_SEEK)) {
+            TrackedGoal stale_g;
+            if (estimator.getLastKnownEstimate(target_shape, stale_g)) {
+                bool is_detected = false;
+                for (uint8_t i = 0; i < pkt.num_goals_reported; ++i) {
+                    if (pkt.goals[i].shape_type == target_shape && pkt.goals[i].is_detected) {
+                        is_detected = true;
+                        break;
+                    }
+                }
+                std::vector<PathPlanner::Obstacle> obstacles = collectNonTargetObstacles(estimator, target_shape);
+                Vec3f expected{static_cast<float>(stale_g.pose.x),
+                               static_cast<float>(stale_g.pose.y),
+                               static_cast<float>(stale_g.pose.z)};
+                // Use min_range = 0.85m so close-range horizontal FOV edge clipping (<0.85m)
+                // does not falsely invalidate a gate directly in front of the drone.
+                bool in_frustum = negative_tracker.isPositionInFrustum(cur, expected, obstacles, 0.85);
+                bool invalidated = negative_tracker.recordObservation(
+                    target_shape, is_detected, in_frustum, expected, current_time);
+                if (invalidated) {
+                    estimator.clearGoal(target_shape);
+                    has_active_target = false;
+                    has_orthogonal_path_ = false;
+                    if (state == FlightState::FLIGHT_STATE_PATH_FOLLOWING) {
+                        state_machine.setState(FlightState::FLIGHT_STATE_GOAL_SEEK);
+                        state = state_machine.getState();
+                        sequencer.seek_ticks = 0;
+                    }
                 }
             }
         }
@@ -457,6 +513,7 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                         sequencer.goal_phase = 0;
                         sequencer.standoff_ticks = 0;
                         sequencer.align_ticks = 0;
+                        align_resets_ = 0;
                         sequencer.seek_ticks = 0;
                         sequencer.traverse_ticks = 0;
                         updateApproachDirection(raw_target);
@@ -476,6 +533,15 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                             new_path.normal_z = -new_path.normal_z;
                             new_path.traversal_sign = -new_path.traversal_sign;
                         }
+                        if (sequencer.goal_phase == 1 && align_resets_ < 2) {
+                            double sx = new_path.entry_point.x - active_orthogonal_path_.entry_point.x;
+                            double sy = new_path.entry_point.y - active_orthogonal_path_.entry_point.y;
+                            double sz = new_path.entry_point.z - active_orthogonal_path_.entry_point.z;
+                            if (std::sqrt(sx * sx + sy * sy + sz * sz) > 0.08) {
+                                sequencer.align_ticks = 0;
+                                align_resets_++;
+                            }
+                        }
                         active_orthogonal_path_ = new_path;
                         approach_dx = active_orthogonal_path_.normal_x;
                         approach_dy = active_orthogonal_path_.normal_y;
@@ -486,21 +552,16 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                         sequencer.standoff_ticks++;
                         PathPlanner::StandoffPlan plan_res = planner.planStandoffTarget(
                             current_pose, raw_target, approach_dx, approach_dy);
-                        Pose adjusted_target = plan_res.target_pose;
+                        std::vector<PathPlanner::Obstacle> obstacles = collectNonTargetObstacles(estimator, target_shape);
+                        auto transit = planner.computeSafeTransitTarget(current_pose, plan_res.target_pose, obstacles);
+                        Pose adjusted_target = transit.target_pose;
 
-                        double des_vx = adjusted_target.x - current_pose.x;
-                        double des_vy = adjusted_target.y - current_pose.y;
-                        double apf_vx = 0.0, apf_vy = 0.0, apf_off_x = 0.0, apf_off_y = 0.0;
-                        computeNonTargetRepulsion(current_pose, target_shape, des_vx, des_vy,
-                                                  apf_vx, apf_vy, apf_off_x, apf_off_y);
+                        if (!transit.is_bypass_active) {
+                            clampTargetToApproachStandoff(adjusted_target, raw_target,
+                                                          approach_dx, approach_dy, active_orthogonal_path_.standoff_dist);
+                        }
 
-                        adjusted_target.x += apf_off_x;
-                        adjusted_target.y += apf_off_y;
-
-                        clampTargetToApproachStandoff(adjusted_target, raw_target,
-                                                      approach_dx, approach_dy, active_orthogonal_path_.standoff_dist);
-
-                        planner.plan(current_pose, adjusted_target, dt, apf_vx, apf_vy);
+                        planner.plan(current_pose, adjusted_target, dt, transit.apf_vx, transit.apf_vy);
                         cmd.target_x = adjusted_target.x;
                         cmd.target_y = adjusted_target.y;
                         cmd.target_z = adjusted_target.z;
@@ -521,7 +582,12 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                         cmd.target_z = adjusted_target.z;
                         cmd.target_yaw = adjusted_target.yaw;
 
-                        if (planner.isBoresightAligned(current_pose, raw_target, adjusted_target,
+                        TrackedGoal tracked_info{};
+                        bool is_locked = estimator.getLastKnownEstimate(target_shape, tracked_info) &&
+                                         tracked_info.state == TRACK_STATE_LOCKED;
+                        if ((is_locked || sequencer.align_ticks >= 20) &&
+                            (!isWaitingPostSlewVisionLock() || sequencer.align_ticks >= 35) &&
+                            planner.isBoresightAligned(current_pose, raw_target, adjusted_target,
                                                        approach_dx, approach_dy, sequencer.align_ticks, approach_dz)) {
                             sequencer.goal_phase = 2;
                             sequencer.align_ticks = 0;
@@ -529,6 +595,35 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                         }
                     } else {
                         sequencer.traverse_ticks++;
+                        // While still ahead of the gate plane, let LOCKED vision observations refine the lateral
+                        // rail center so drift/early convergence offsets do not steer into the rim.
+                        double dx_gate = current_pose.x - active_orthogonal_path_.gate_center.x;
+                        double dy_gate = current_pose.y - active_orthogonal_path_.gate_center.y;
+                        double dot_to_gate = dx_gate * active_orthogonal_path_.normal_x +
+                                             dy_gate * active_orthogonal_path_.normal_y;
+                        TrackedGoal tracked_info{};
+                        if (!sequencer.use_tube_constraint && dot_to_gate < -0.25 &&
+                            estimator.getLastKnownEstimate(target_shape, tracked_info) &&
+                            tracked_info.state == TRACK_STATE_LOCKED) {
+                            double shift_x = 0.25 * (raw_target.x - active_orthogonal_path_.gate_center.x);
+                            double shift_y = 0.25 * (raw_target.y - active_orthogonal_path_.gate_center.y);
+                            double shift_z = 0.25 * (raw_target.z - active_orthogonal_path_.gate_center.z);
+                            double smag = std::hypot(shift_x, shift_y);
+                            if (smag > 0.03 && smag > 1e-6) {
+                                double sc = 0.03 / smag;
+                                shift_x *= sc;
+                                shift_y *= sc;
+                            }
+                            active_orthogonal_path_.gate_center.x += shift_x;
+                            active_orthogonal_path_.gate_center.y += shift_y;
+                            active_orthogonal_path_.gate_center.z += shift_z;
+                            active_orthogonal_path_.entry_point.x += shift_x;
+                            active_orthogonal_path_.entry_point.y += shift_y;
+                            active_orthogonal_path_.entry_point.z += shift_z;
+                            active_orthogonal_path_.exit_point.x += shift_x;
+                            active_orthogonal_path_.exit_point.y += shift_y;
+                            active_orthogonal_path_.exit_point.z += shift_z;
+                        }
                         Pose step_target = planner.planOrthogonalTraversalTarget(current_pose, active_orthogonal_path_, 0.35);
                         cmd.target_x = step_target.x;
                         cmd.target_y = step_target.y;
@@ -570,7 +665,10 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                         double dist_to_goal = std::hypot(current_pose.x - stale_goal.pose.x,
                                                          current_pose.y - stale_goal.pose.y);
 
-                        if (dist_to_standoff < 0.60 || (dist_to_goal < 1.2 && seek_plan.dot_fwd <= -0.20)) {
+                        std::vector<PathPlanner::Obstacle> seek_obstacles = collectNonTargetObstacles(estimator, target_shape);
+                        bool direct_entry_clear = !planner.checkSegmentExclusionIntersection(
+                            current_pose, seek_plan.entrance_standoff, seek_obstacles, 0.50);
+                        if (dist_to_standoff < 0.60 || (dist_to_goal < 1.2 && seek_plan.dot_fwd <= -0.20 && direct_entry_clear)) {
                             active_target_pose = stale_goal.pose;
                             has_active_target = true;
                             state_machine.setState(FlightState::FLIGHT_STATE_PATH_FOLLOWING);
@@ -589,17 +687,14 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                             cmd = planner.plan(current_pose, standoff_target_entry, dt);
                             return cmd;
                         } else {
-                            double des_vx = standoff_target.x - current_pose.x;
-                            double des_vy = standoff_target.y - current_pose.y;
-                            double apf_vx = 0.0, apf_vy = 0.0, apf_off_x = 0.0, apf_off_y = 0.0;
-                            computeNonTargetRepulsion(current_pose, target_shape, des_vx, des_vy,
-                                                      apf_vx, apf_vy, apf_off_x, apf_off_y);
+                            std::vector<PathPlanner::Obstacle> obstacles = collectNonTargetObstacles(estimator, target_shape);
+                            auto transit = planner.computeSafeTransitTarget(current_pose, standoff_target, obstacles);
+                            standoff_target = transit.target_pose;
 
-                            standoff_target.x += apf_off_x;
-                            standoff_target.y += apf_off_y;
-
-                            clampTargetToApproachStandoff(standoff_target, stale_goal.pose,
-                                                          approach_dx, approach_dy, 0.75);
+                            if (!transit.is_bypass_active) {
+                                clampTargetToApproachStandoff(standoff_target, stale_goal.pose,
+                                                              approach_dx, approach_dy, 0.75);
+                            }
 
                             cmd.target_x = standoff_target.x;
                             cmd.target_y = standoff_target.y;
@@ -610,42 +705,63 @@ FlightCommand AutopilotNode::tick(const Pose& current_pose, double dt) {
                     } else {
                         // GOAL_SEEK: Target shape missing (never seen or invalidated by negative measurement).
                         // Missing goal is NOT in a place that has already been surveyed!
-                        // 1. For initial 60 ticks (~3.0s at 20Hz), perform a 360-degree yaw sweep
+                        // 1. For initial 60 ticks (~3.0s at 20Hz), perform a full 360-degree yaw sweep
                         //    at the current vantage point to survey the local vicinity.
                         if (sequencer.seek_ticks <= 60) {
-                            commandInPlaceSearchSweep(*this, current_pose, target_shape, dt, cmd);
+                            // Briefly glance right (-yaw) on first target so right-side gates lock immediately,
+                            // then sweep left (+yaw) fast enough to cover a full 360 deg scan within 60 ticks.
+                            double sweep_cmd = (sequencer.current_seq_index == 0 && sequencer.seek_ticks <= 12)
+                                ? -3.40 : 4.00;
+                            commandInPlaceSearchSweep(*this, current_pose, target_shape, dt, sweep_cmd, cmd);
 
                             if (sequencer.seek_ticks == 60) {
                                 negative_tracker.markRegionSurveyed(current_pose.x, current_pose.y, current_pose.z);
                             }
                         } else {
                             // 2. Local vicinity already surveyed without finding goal!
-                            // Navigate to the nearest UNSURVEYED region of the arena.
+                            // Do not fly back to the launchpad waypoint (0.5, 0.0) once already launched into the arena.
+                            if ((sequencer.current_seq_index > 0 || current_pose.x > 1.0) &&
+                                !negative_tracker.isRegionSurveyed(0.5, 0.0, 0.20)) {
+                                negative_tracker.markRegionSurveyed(0.5, 0.0, 1.0, 0.80);
+                            }
+                            // Navigate to the nearest UNSURVEYED forward/arena region.
                             Pose next_wp{};
                             if (negative_tracker.getNextUnsurveyedWaypoint(current_pose, next_wp)) {
-                                double des_vx = next_wp.x - current_pose.x;
-                                double des_vy = next_wp.y - current_pose.y;
-                                double apf_vx = 0.0, apf_vy = 0.0, apf_off_x = 0.0, apf_off_y = 0.0;
-                                computeNonTargetRepulsion(current_pose, target_shape, des_vx, des_vy,
-                                                          apf_vx, apf_vy, apf_off_x, apf_off_y);
+                                std::vector<PathPlanner::Obstacle> obstacles = collectNonTargetObstacles(estimator, target_shape);
+                                auto transit = planner.computeSafeTransitTarget(current_pose, next_wp, obstacles);
 
-                                cmd.target_x = next_wp.x + apf_off_x;
-                                cmd.target_y = next_wp.y + apf_off_y;
-                                cmd.target_z = next_wp.z;
+                                double tx = transit.target_pose.x;
+                                double ty = transit.target_pose.y;
+                                double dx_t = tx - current_pose.x;
+                                double dy_t = ty - current_pose.y;
+                                double d_t = std::hypot(dx_t, dy_t);
 
                                 double dist_to_wp = std::hypot(current_pose.x - next_wp.x, current_pose.y - next_wp.y);
-                                if (dist_to_wp < 0.40) {
-                                    // Arrived at survey waypoint: sweep yaw to scan the sector
-                                    cmd.target_yaw = current_pose.yaw + 0.35 * dt;
-                                    if (sequencer.seek_ticks % 60 == 0) {
+                                bool wp_occupied = planner.checkSegmentExclusionIntersection(next_wp, next_wp, obstacles, 0.55);
+                                if (dist_to_wp < 0.40 || (wp_occupied && dist_to_wp < 0.85)) {
+                                    // Arrived near survey waypoint (or bypassing occupied waypoint): sweep yaw to scan
+                                    cmd.target_x = tx;
+                                    cmd.target_y = ty;
+                                    cmd.target_z = transit.target_pose.z;
+                                    cmd.target_yaw = current_pose.yaw + 1.00 * dt;
+                                    if (sequencer.seek_ticks % 60 == 0 || (wp_occupied && sequencer.seek_ticks % 30 == 0)) {
                                         negative_tracker.markRegionSurveyed(next_wp.x, next_wp.y, next_wp.z);
                                     }
                                 } else {
-                                    cmd.target_yaw = std::atan2(des_vy, des_vx);
+                                    double travel_yaw = (d_t > 1e-4) ? std::atan2(dy_t, dx_t) : current_pose.yaw;
+                                    double yaw_err = std::abs(std::atan2(std::sin(travel_yaw - current_pose.yaw),
+                                                                         std::cos(travel_yaw - current_pose.yaw)));
+                                    cmd.target_yaw = travel_yaw;
+                                    // Rotate toward travel heading before accelerating so forward FPV camera scans unseen gates first
+                                    double max_step = ((yaw_err > 0.70 || isAttitudeSlewing()) && d_t > 0.35) ? 0.10 : 0.90;
+                                    double step = std::min(d_t, max_step);
+                                    cmd.target_x = (d_t > 1e-4) ? (current_pose.x + step * (dx_t / d_t)) : tx;
+                                    cmd.target_y = (d_t > 1e-4) ? (current_pose.y + step * (dy_t / d_t)) : ty;
+                                    cmd.target_z = transit.target_pose.z;
                                 }
                             } else {
                                 // All defined sectors surveyed: continue in-place search rotation with APF
-                                commandInPlaceSearchSweep(*this, current_pose, target_shape, dt, cmd);
+                                commandInPlaceSearchSweep(*this, current_pose, target_shape, dt, 2.20, cmd);
                             }
                         }
                     }
@@ -746,10 +862,24 @@ void AutopilotNode::run() {
         telemetry_bridge.sendTelemetry(telem_pkt);
 
         logger.log("state", static_cast<int>(state));
+        logger.log("seq_idx", static_cast<int>(sequencer.current_seq_index));
+        logger.log("target_shape", static_cast<int>(sequencer.getCurrentTargetShape()));
+        logger.log("goal_phase", sequencer.goal_phase);
+        logger.log("seek_ticks", sequencer.seek_ticks);
+        logger.log("standoff_ticks", sequencer.standoff_ticks);
+        logger.log("align_ticks", sequencer.align_ticks);
+        logger.log("traverse_ticks", sequencer.traverse_ticks);
+        logger.log("has_active_target", has_active_target ? 1 : 0);
+        logger.log("approach_dx", approach_dx);
+        logger.log("approach_dy", approach_dy);
         logger.log("cmd_tx", cmd.target_x);
         logger.log("cmd_ty", cmd.target_y);
         logger.log("cmd_tz", cmd.target_z);
+        logger.log("cmd_tyaw", cmd.target_yaw);
         logger.log("telem_x", telem.current_pose.x);
+        logger.log("telem_y", telem.current_pose.y);
+        logger.log("telem_z", telem.current_pose.z);
+        logger.log("telem_yaw", telem.current_pose.yaw);
         logger.log("dt", dt);
         logger.flush();
 

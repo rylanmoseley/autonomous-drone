@@ -68,7 +68,7 @@ bool GoalTrackFilter::updateGoalTrack(TrackedGoal& goal, const PoseHypothesis& h
         goal.pose.y = pos.y;
         goal.pose.z = pos.z;
         double dyaw = std::atan2(std::sin(yaw - goal.pose.yaw), std::cos(yaw - goal.pose.yaw));
-        if (goal.state == TRACK_STATE_LOCKED && std::abs(dyaw) > M_PI / 2.0) {
+        if (std::abs(dyaw) > M_PI / 2.0) {
             dyaw = (dyaw > 0.0) ? (dyaw - M_PI) : (dyaw + M_PI);
         }
         goal.pose.yaw = std::atan2(std::sin(goal.pose.yaw + dyaw), std::cos(goal.pose.yaw + dyaw));
@@ -118,16 +118,21 @@ bool GoalTrackFilter::updateGoalTrack(TrackedGoal& goal, const PoseHypothesis& h
             goal.pose.z += step_z;
 
             double dyaw = std::atan2(std::sin(yaw - goal.pose.yaw), std::cos(yaw - goal.pose.yaw));
-            if (goal.state == TRACK_STATE_LOCKED && std::abs(dyaw) > M_PI / 2.0) {
+            if (std::abs(dyaw) > M_PI / 2.0) {
                 // Project to the same normal axis (+-180 deg equivalence for planar gates)
+                // during both CONVERGING and LOCKED updates so 0 and ~PI never average to +-PI/2.
                 if (dyaw > 0.0) {
                     dyaw -= M_PI;
                 } else {
                     dyaw += M_PI;
                 }
             }
-            goal.pose.yaw = std::atan2(std::sin(goal.pose.yaw + eff_alpha * dyaw),
-                                       std::cos(goal.pose.yaw + eff_alpha * dyaw));
+            double yaw_step = eff_alpha * dyaw;
+            if (goal.state == TRACK_STATE_LOCKED && std::abs(yaw_step) > 0.15) {
+                yaw_step = std::copysign(0.15, yaw_step);
+            }
+            goal.pose.yaw = std::atan2(std::sin(goal.pose.yaw + yaw_step),
+                                       std::cos(goal.pose.yaw + yaw_step));
             goal.pose.pitch = eff_alpha * pitch + (1.0 - eff_alpha) * goal.pose.pitch;
             goal.pose.roll = eff_alpha * roll + (1.0 - eff_alpha) * goal.pose.roll;
         }

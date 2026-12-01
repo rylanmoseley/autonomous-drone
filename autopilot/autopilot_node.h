@@ -97,6 +97,16 @@ public:
     std::mutex vision_mutex;
 
     Pose last_current_pose_{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+    std::chrono::steady_clock::time_point last_pose_time_{};
+    std::chrono::steady_clock::time_point rate_window_time_{};
+    std::chrono::steady_clock::time_point slew_settle_until_{};
+    std::chrono::steady_clock::time_point post_slew_align_until_{};
+    double ema_yaw_{0.0};
+    double window_start_yaw_{0.0};
+    bool yaw_filter_init_{false};
+    double last_yaw_rate_{0.0};
+    std::atomic<int> post_slew_settled_updates_{0};
+    int align_resets_{0};
 
     // State machine API
     FlightState getState() const {
@@ -130,7 +140,67 @@ public:
 
     void updateTelemetry(const Pose& pose) {
         std::lock_guard<std::mutex> lock(pose_mutex_);
+        auto now = std::chrono::steady_clock::now();
+        if (!yaw_filter_init_) {
+            ema_yaw_ = pose.yaw;
+            window_start_yaw_ = pose.yaw;
+            rate_window_time_ = now;
+            yaw_filter_init_ = true;
+        }
+        if (last_pose_time_.time_since_epoch().count() > 0) {
+            double dt = std::chrono::duration<double>(now - last_pose_time_).count();
+            if (dt >= 0.002 && dt <= 0.20) {
+                double dy_ema = std::atan2(std::sin(pose.yaw - ema_yaw_),
+                                           std::cos(pose.yaw - ema_yaw_));
+                ema_yaw_ = std::atan2(std::sin(ema_yaw_ + 0.22 * dy_ema),
+                                      std::cos(ema_yaw_ + 0.22 * dy_ema));
+
+                double w_dt = std::chrono::duration<double>(now - rate_window_time_).count();
+                if (w_dt >= 0.10) {
+                    double dyaw_win = std::atan2(std::sin(ema_yaw_ - window_start_yaw_),
+                                                 std::cos(ema_yaw_ - window_start_yaw_));
+                    last_yaw_rate_ = std::abs(dyaw_win) / w_dt;
+                    window_start_yaw_ = ema_yaw_;
+                    rate_window_time_ = now;
+                    if (last_yaw_rate_ > 0.55) {
+                        slew_settle_until_ = now + std::chrono::milliseconds(100);
+                        post_slew_align_until_ = now + std::chrono::milliseconds(550);
+                        post_slew_settled_updates_.store(0);
+                    }
+                }
+            } else if (dt > 0.20) {
+                ema_yaw_ = pose.yaw;
+                window_start_yaw_ = pose.yaw;
+                rate_window_time_ = now;
+                last_yaw_rate_ = 0.0;
+            }
+        }
+        last_pose_time_ = now;
         last_current_pose_ = pose;
+    }
+
+    bool isAttitudeSlewing() const {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        if (last_pose_time_.time_since_epoch().count() == 0) {
+            return false;
+        }
+        auto now = std::chrono::steady_clock::now();
+        return (last_yaw_rate_ > 0.55 || now < slew_settle_until_);
+    }
+
+    bool isWaitingPostSlewVisionLock() const {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        if (last_pose_time_.time_since_epoch().count() == 0) {
+            return false;
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (last_yaw_rate_ > 0.55 || now < slew_settle_until_) {
+            return true;
+        }
+        if (now < post_slew_align_until_ && post_slew_settled_updates_.load() < 3) {
+            return true;
+        }
+        return false;
     }
 
     Pose getCurrentPose() const {

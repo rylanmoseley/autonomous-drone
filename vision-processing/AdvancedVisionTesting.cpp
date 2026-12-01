@@ -191,6 +191,7 @@ int main(int argc, char** argv) {
                     empty_pkt.sequence_id = sequence_id++;
                     empty_pkt.timestamp_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                         now.time_since_epoch()).count();
+                    empty_pkt.error_state = VISION_ERR_CAMERA_TIMEOUT;
                     empty_pkt.num_goals_reported = 0;
                     empty_pkt.num_tags_detected = 0;
                     sendto(udp_sock, &empty_pkt, sizeof(empty_pkt), 0, (struct sockaddr*)&target_addr, sizeof(target_addr));

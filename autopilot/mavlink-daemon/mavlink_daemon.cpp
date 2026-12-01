@@ -40,6 +40,7 @@ void MavlinkDaemon::sendFlightCommand(const FlightCommand& cmd) {
         if (cmd_len > 0) {
             channel_.sendData(cmd_buffer, cmd_len);
         }
+        return;
     }
 
     // 2. MAVLink Msg #84 SET_POSITION_TARGET_LOCAL_NED for standard ArduPilot FCU

@@ -278,6 +278,24 @@ class TestCameraPerception(unittest.TestCase):
         self.assertIn(10, tag_ids)
         self.assertNotIn(11, tag_ids) # Tag 11 is behind camera
 
+    def test_back_facing_tag_occluded(self):
+        # Drone is past the tag (at x=2.5) looking back (-X) at tag (x=1.5, yaw=0) whose front faces -X
+        tags = [{"id": 12, "x": 1.5, "y": 0.0, "z": 1.0, "yaw": 0.0, "size": 0.16}]
+        dets = sim_web.evaluate_camera_tags(2.5, 0.0, 1.0, math.pi, tags)
+        self.assertEqual(dets, [])
+
+    def test_tag_occluded_by_gate_rim_and_pylon(self):
+        goals = [{"shape": 1, "x": 2.0, "y": 0.0, "z": 1.0, "yaw": 0.0, "present": True}]
+        # Tag behind Circle rim (y=0, z=1.22 -> radius 0.22m rim blocks ray)
+        rim_tag = [{"id": 20, "x": 3.0, "y": 0.0, "z": 1.22, "yaw": 0.0, "size": 0.16}]
+        self.assertEqual(sim_web.evaluate_camera_tags(0.82, 0.0, 1.18, 0.0, rim_tag, goals=goals), [])
+        # Tag behind Circle support pylon (y=0, z=0.50 -> pylon at x=2.0, y=0, z<0.75 blocks ray)
+        pylon_tag = [{"id": 21, "x": 3.0, "y": 0.0, "z": 0.50, "yaw": 0.0, "size": 0.16}]
+        self.assertEqual(sim_web.evaluate_camera_tags(0.82, 0.0, 0.46, 0.0, pylon_tag, goals=goals), [])
+        # Tag visible cleanly through open center of Circle
+        clear_tag = [{"id": 22, "x": 3.0, "y": 0.0, "z": 1.00, "yaw": 0.0, "size": 0.16}]
+        self.assertEqual([t["id"] for t in sim_web.evaluate_camera_tags(0.82, 0.0, 0.96, 0.0, clear_tag, goals=goals)], [22])
+
     def test_default_surveyed_tags_loaded(self):
         tags = sim_web.load_default_surveyed_tags()
         self.assertGreater(len(tags), 0)
@@ -382,6 +400,226 @@ class TestRepeatedSimulations(unittest.TestCase):
 
                 collided, msg = sim_web.check_collision(x, y, z, yaw, self.goals)
                 self.assertFalse(collided, f"Chained mission collided: {msg} at ({x:.3f}, {y:.3f}, {z:.3f})")
+
+
+class TestResetSimulatorState(unittest.TestCase):
+    """Verify simulator reset restores physics, metrics, collision status, and tag counters."""
+
+    def test_reset_simulator_state_clears_all_state(self):
+        sim_web.follower.true_x = 2.4
+        sim_web.follower.true_y = -0.7
+        sim_web.follower.true_z = 1.1
+        sim_web.follower.total_dist = 8.5
+        sim_web.follower.tag_corrections = 12
+        sim_web.collision_state["collision"] = True
+        sim_web.collision_state["object"] = "Clipped Gate 3"
+        sim_web.mission_status_text = "CRASH: Clipped Gate 3"
+
+        sim_web.reset_simulator_state()
+
+        state = sim_web.follower.get_state()
+        self.assertEqual(state["drone"]["x"], 0.0)
+        self.assertEqual(state["drone"]["y"], 0.0)
+        self.assertEqual(state["drone"]["z"], 0.0)
+        self.assertEqual(state["metrics"]["distance"], 0.0)
+        self.assertEqual(state["metrics"]["tag_corrections"], 0)
+        self.assertFalse(sim_web.collision_state["collision"])
+        self.assertEqual(sim_web.collision_state["object"], "")
+        self.assertEqual(sim_web.mission_status_text, "STANDBY (Ready)")
+
+    def test_index_html_uses_pure_gate_colors_for_vision_segmentation(self):
+        index_path = os.path.join(sim_dir, "index.html")
+        with open(index_path, "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("0x0000ff", html)
+        self.assertIn("0xff0000", html)
+        self.assertIn("0x00ff00", html)
+
+    def test_crash_banner_and_reset_action_in_index_html(self):
+        index_path = os.path.join(sim_dir, "index.html")
+        with open(index_path, "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('id="crash-banner"', html)
+        self.assertIn("dismissCrashBanner", html)
+        self.assertIn("startBtn.onclick = resetSim;", html)
+
+    def test_step_fcu_collision_does_not_deadlock_and_recovers_on_reset(self):
+        orig_enabled = sim_web.crash_log_enabled
+        sim_web.crash_log_enabled = False
+        try:
+            sim_web.reset_simulator_state()
+            g3 = sim_web.vision_goals[2]
+            sim_web.follower.true_x = float(g3["x"])
+            sim_web.follower.true_y = float(g3["y"]) + 0.17678
+            sim_web.follower.true_z = float(g3["z"])
+
+            cmd = sim_web.step_fcu(dt=0.02)
+            self.assertTrue(cmd.est)
+            self.assertFalse(cmd.en)
+            self.assertTrue(sim_web.collision_state["collision"])
+            self.assertIn("Gate 3", sim_web.collision_state["object"])
+            self.assertIn("CRASH:", sim_web.mission_status_text)
+            self.assertGreaterEqual(len(sim_web.flight_history), 1)
+
+            sim_web.reset_simulator_state()
+            self.assertFalse(sim_web.collision_state["collision"])
+            self.assertEqual(sim_web.collision_state["object"], "")
+            self.assertEqual(sim_web.mission_status_text, "STANDBY (Ready)")
+            self.assertEqual(len(sim_web.flight_history), 0)
+        finally:
+            sim_web.crash_log_enabled = orig_enabled
+
+    def test_crash_report_json_written_when_enabled(self):
+        import tempfile, json
+        orig_dir = sim_web.SIM_LOG_DIR
+        orig_latest = sim_web.LATEST_CRASH_LOG_PATH
+        orig_enabled = sim_web.crash_log_enabled
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                sim_web.SIM_LOG_DIR = tmpdir
+                sim_web.LATEST_CRASH_LOG_PATH = os.path.join(tmpdir, "latest_crash.json")
+                sim_web.crash_log_enabled = True
+                sim_web.reset_simulator_state()
+                g1 = sim_web.vision_goals[0]
+                sim_web.follower.true_x = float(g1["x"])
+                sim_web.follower.true_y = float(g1["y"]) + 0.22
+                sim_web.follower.true_z = float(g1["z"])
+                sim_web.step_fcu(dt=0.02)
+                self.assertTrue(os.path.exists(sim_web.LATEST_CRASH_LOG_PATH))
+                with open(sim_web.LATEST_CRASH_LOG_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.assertIn("Gate 1", data["collision"]["object"])
+                self.assertGreaterEqual(len(data["history"]), 1)
+                sim_web.reset_simulator_state()
+        finally:
+            sim_web.SIM_LOG_DIR = orig_dir
+            sim_web.LATEST_CRASH_LOG_PATH = orig_latest
+            sim_web.crash_log_enabled = orig_enabled
+
+    def test_net_enclosure_and_inward_wall_tags_configured(self):
+        index_path = os.path.join(sim_dir, "index.html")
+        with open(index_path, "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("const NET_SIZE = 1.83;", html)
+        self.assertIn("id=\"lyr-net\"", html)
+        self.assertIn("netGroup.visible = false;", html)
+        self.assertNotIn("baseMesh", html)
+
+        tags = sim_web.load_net_wall_tags()
+        self.assertEqual(len(tags), 4)
+        cx, cy = 0.785, 0.0
+        for t in tags:
+            # Tag center must lie inside [-0.13, 1.70] x [-0.915, 0.915] x [0, 1.83]
+            self.assertGreaterEqual(t["x"], -0.13)
+            self.assertLessEqual(t["x"], 1.70)
+            self.assertGreaterEqual(t["y"], -0.915)
+            self.assertLessEqual(t["y"], 0.915)
+            self.assertGreater(t["z"], 0.0)
+            self.assertLess(t["z"], 1.83)
+            # Front face normal (-cos(yaw), -sin(yaw)) must point inward toward cage center
+            nx, ny = -math.cos(t["yaw"]), -math.sin(t["yaw"])
+            to_center_x, to_center_y = cx - t["x"], cy - t["y"]
+            self.assertGreater(nx * to_center_x + ny * to_center_y, 0.5)
+
+
+class TestSpectatorMode(unittest.TestCase):
+    """Verify read-only spectator route, WebSocket state broadcasting, and mutation isolation."""
+
+    def test_spectator_path_classification_and_http_serve(self):
+        import asyncio
+        self.assertTrue(sim_web.is_spectator_path("/spectator"))
+        self.assertTrue(sim_web.is_spectator_path("/spectator/"))
+        self.assertTrue(sim_web.is_spectator_path("/spectator.html"))
+        self.assertTrue(sim_web.is_spectator_path("/ws/spectator"))
+        self.assertFalse(sim_web.is_spectator_path("/"))
+        self.assertFalse(sim_web.is_spectator_path("/index.html"))
+
+        async def _check():
+            resp = await sim_web.process_request("/spectator", {})
+            self.assertIsNotNone(resp)
+            status, headers, body = resp
+            self.assertEqual(int(status), 200)
+            html = body.decode("utf-8")
+            self.assertIn("IS_SPECTATOR", html)
+            self.assertIn("syncSpectatorFromState", html)
+            self.assertIn("READ-ONLY SPECTATOR", html)
+
+        asyncio.run(_check())
+
+    def test_spectator_messages_cannot_mutate_sim_state(self):
+        orig_goals = list(sim_web.vision_goals)
+        orig_tags = list(sim_web.vision_tags)
+        orig_enabled = sim_web.vision_enabled
+        orig_cfg = dict(sim_web.mission_config)
+        orig_noise = sim_web.follower.noise_enabled
+        try:
+            self.assertFalse(sim_web.apply_operator_message({"type": "toggle", "enabled": False}, is_spectator=True))
+            self.assertFalse(sim_web.apply_operator_message({"type": "follower_config", "noise_enabled": False}, is_spectator=True))
+            self.assertFalse(sim_web.apply_operator_message({"type": "update_goals", "goals": []}, is_spectator=True))
+            self.assertFalse(sim_web.apply_operator_message({"type": "update_tags", "tags": []}, is_spectator=True))
+            self.assertFalse(sim_web.apply_operator_message({"type": "mission_config", "preset": "yawed"}, is_spectator=True))
+            self.assertEqual(sim_web.vision_enabled, orig_enabled)
+            self.assertEqual(sim_web.follower.noise_enabled, orig_noise)
+            self.assertEqual(sim_web.vision_goals, orig_goals)
+            self.assertEqual(sim_web.vision_tags, orig_tags)
+            self.assertEqual(sim_web.mission_config, orig_cfg)
+        finally:
+            sim_web.vision_goals = orig_goals
+            sim_web.vision_tags = orig_tags
+            sim_web.vision_enabled = orig_enabled
+            sim_web.mission_config.update(orig_cfg)
+            sim_web.follower.noise_enabled = orig_noise
+
+    def test_live_spectator_websocket_receives_configs_and_blocks_edits(self):
+        if sim_web.websockets is None or sim_web.serve is None:
+            self.skipTest("websockets package not installed")
+        import asyncio
+        import json
+
+        orig_goals = list(sim_web.vision_goals)
+        orig_cfg = dict(sim_web.mission_config)
+        orig_noise = sim_web.follower.noise_enabled
+
+        async def _check():
+            async with sim_web.serve(sim_web.handler, "127.0.0.1", 0, process_request=sim_web.process_request) as server:
+                port = server.sockets[0].getsockname()[1]
+                async with sim_web.websockets.connect(f"ws://127.0.0.1:{port}/ws/spectator") as spec_ws:
+                    state0 = json.loads(await spec_ws.recv())
+                    self.assertTrue(state0["read_only"])
+                    self.assertIn("config", state0)
+                    self.assertIn("goals", state0)
+                    self.assertIn("tags", state0)
+                    self.assertIn("mission_config", state0)
+
+                    # Attempt unauthorized edits over spectator socket
+                    await spec_ws.send(json.dumps({"type": "follower_config", "noise_enabled": False}))
+                    await spec_ws.send(json.dumps({"type": "mission_config", "preset": "corridor", "sequence": [3, 2, 1], "end_action": 0}))
+                    await spec_ws.send(json.dumps({"type": "reset_sim"}))
+                    await asyncio.sleep(0.12)
+                    self.assertEqual(sim_web.follower.noise_enabled, orig_noise)
+                    self.assertEqual(sim_web.mission_config["preset"], orig_cfg["preset"])
+
+                    # Controller connection mutates config and spectator receives it
+                    async with sim_web.websockets.connect(f"ws://127.0.0.1:{port}/") as op_ws:
+                        await op_ws.send(json.dumps({"type": "follower_config", "noise_enabled": False}))
+                        await op_ws.send(json.dumps({"type": "mission_config", "preset": "yawed", "sequence": [1, 3, 2], "end_action": 0}))
+                        await asyncio.sleep(0.12)
+
+                    # Drain latest state on spectator
+                    latest = None
+                    for _ in range(5):
+                        latest = json.loads(await spec_ws.recv())
+                    self.assertFalse(latest["config"]["noise_enabled"])
+                    self.assertEqual(latest["mission_config"]["preset"], "yawed")
+                    self.assertEqual(latest["mission_config"]["sequence"], [1, 3, 2])
+                    self.assertEqual(latest["mission_config"]["end_action"], 0)
+
+        try:
+            asyncio.run(_check())
+        finally:
+            sim_web.vision_goals = orig_goals
+            sim_web.mission_config.update(orig_cfg)
+            sim_web.follower.noise_enabled = orig_noise
 
 
 if __name__ == '__main__':

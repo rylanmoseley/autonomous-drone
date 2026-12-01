@@ -267,11 +267,13 @@ std::vector<GateDetectionResult> GateDetector::detectAllGates(cv::Mat& frame, bo
 
             cv::Rect bbox = combined_bbox;
 
-            // Reject marginal peripheral contours clipped by the camera frame boundaries,
-            // but permit large centered contours when the vehicle is close to the gate.
-            bool touches_edge = (bbox.x <= 2 || bbox.y <= 2 ||
-                                 bbox.x + bbox.width >= frame.cols - 2 ||
-                                 bbox.y + bbox.height >= frame.rows - 2);
+            // Reject contours clipped at the horizontal image boundaries because
+            // truncated horizontal extent breaks both centroid_x and width-based range,
+            // while permitting centered top/bottom clipping at close range (< 0.95m).
+            if (bbox.x <= 2 || bbox.x + bbox.width >= frame.cols - 2) {
+                continue;
+            }
+            bool touches_edge = (bbox.y <= 2 || bbox.y + bbox.height >= frame.rows - 2);
             if (touches_edge) {
                 // Peripheral slivers entering or exiting the frame have off-center centroid or small dimension
                 double c_x = bbox.x + bbox.width / 2.0;
@@ -339,11 +341,61 @@ std::vector<GateDetectionResult> GateDetector::detectAllGates(cv::Mat& frame, bo
             }
             res.posZ_m = distance_m;
             res.confidence = touches_edge ? 0.80 : 0.95;
-            res.is_3d = false;
-            res.yaw_rad = 0.0;
+
+            // Estimate planar yaw for foreshortened gates in simulation mode using contour
+            // width-to-height ratio (bearing-compensated) and horizontal height asymmetry.
+            double est_yaw = 0.0;
+            bool est_3d = false;
+            if (!touches_edge && bbox.width >= 18 && bbox.height >= 18 &&
+                bbox.x >= 16 && (bbox.x + bbox.width) <= (frame.cols - 16)) {
+                double beta = std::atan2(-res.posX_m, std::max(0.2, res.posZ_m));
+                if (std::abs(beta) < 0.35) {
+                    double xmid = bbox.x + (bbox.width - 1) * 0.5;
+                    double num = 0.0;
+                    double den = 0.0;
+                    for (int cx_col = bbox.x; cx_col < bbox.x + bbox.width; ++cx_col) {
+                        int y0 = frame.rows;
+                        int y1 = -1;
+                        const uchar* mptr = nullptr;
+                        for (int cy_row = bbox.y; cy_row < bbox.y + bbox.height; ++cy_row) {
+                            mptr = mask.ptr<uchar>(cy_row);
+                            if (mptr[cx_col] > 0) {
+                                if (cy_row < y0) y0 = cy_row;
+                                if (cy_row > y1) y1 = cy_row;
+                            }
+                        }
+                        if (y1 >= y0) {
+                            double hc = static_cast<double>(y1 - y0);
+                            num += hc * (static_cast<double>(cx_col) - xmid);
+                            den += hc;
+                        }
+                    }
+                    double asym = (den > 0.0 && bbox.width > 0) ? (num / (den * bbox.width)) : 0.0;
+                    double nom_aspect = (spec.shape == "Triangle") ? 1.1388 : 1.0;
+                    double ratio = std::min(1.0, (static_cast<double>(bbox.width) / std::max(1, bbox.height)) / nom_aspect);
+                    double asym_thresh = (spec.shape == "Circle") ? 0.0065 : 0.0050;
+                    if (ratio < 0.935 && std::abs(asym) >= asym_thresh && (spec.shape != "Circle" || bbox.width >= 55)) {
+                        int sign = (spec.shape == "Triangle") ? ((asym > 0.0) ? 1 : -1) : ((asym < 0.0) ? 1 : -1);
+                        double cos_rel = std::max(0.35, std::min(1.0, ratio * std::cos(beta)));
+                        double mag_rel = std::acos(cos_rel);
+                        double c1 = beta + mag_rel;
+                        double c2 = beta - mag_rel;
+                        double cand = (sign > 0) ? ((c1 > 0.05) ? c1 : c2) : ((c2 < -0.05) ? c2 : c1);
+                        if (std::min(std::abs(c1), std::abs(c2)) >= 0.15 || std::abs(asym) >= 0.012) {
+                            if ((sign > 0 && cand > 0.05) || (sign < 0 && cand < -0.05)) {
+                                est_yaw = std::max(-0.90, std::min(0.90, cand));
+                                est_3d = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            res.is_3d = est_3d;
+            res.yaw_rad = est_yaw;
             res.pitch_rad = 0.0;
             res.roll_rad = 0.0;
-            res.yaw_deg = 0.0;
+            res.yaw_deg = est_yaw * (180.0 / CV_PI);
             res.pitch_deg = 0.0;
             res.roll_deg = 0.0;
 

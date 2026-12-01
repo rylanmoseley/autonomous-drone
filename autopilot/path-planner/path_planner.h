@@ -134,6 +134,16 @@ public:
         avoidance_field_.computeObstacleRepulsion(current_pose, obstacles, des_vx, des_vy, out_apf_vx, out_apf_vy, out_offset_x, out_offset_y, r_nogo, r_influence);
     }
 
+    ObstacleAvoidancePotentialField::SafeTransitPlan computeSafeTransitTarget(
+        const Pose& current_pose,
+        const Pose& desired_target,
+        const std::vector<Obstacle>& obstacles,
+        double r_nogo = 0.55,
+        double r_influence = 0.70,
+        double r_bypass = 0.72) const {
+        return avoidance_field_.computeSafeTransitTarget(current_pose, desired_target, obstacles, r_nogo, r_influence, r_bypass);
+    }
+
     // --- Phase Arrival & Alignment Evaluators ---
     bool isStandoffReached(
         const Pose& current_pose,

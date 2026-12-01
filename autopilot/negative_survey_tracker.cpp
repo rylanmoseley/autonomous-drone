@@ -8,15 +8,11 @@ NegativeSurveyTracker::NegativeSurveyTracker() {
 
 void NegativeSurveyTracker::initDefaultWaypoints() {
     search_waypoints_.clear();
-    // Predefined arena search waypoints covering typical indoor flight cages:
-    // X in [0.5, 3.5], Y in [-1.3, 1.3], Z = 1.0m
-    search_waypoints_.push_back({0.5,  0.0, 1.0, false, 0.0});
-    search_waypoints_.push_back({2.0, -1.3, 1.0, false, 0.0});
-    search_waypoints_.push_back({2.0,  1.3, 1.0, false, 0.0});
-    search_waypoints_.push_back({2.0,  0.0, 1.0, false, 0.0});
-    search_waypoints_.push_back({3.5,  0.0, 1.0, false, 0.0});
-    search_waypoints_.push_back({3.5, -1.3, 1.0, false, 0.0});
-    search_waypoints_.push_back({3.5,  1.3, 1.0, false, 0.0});
+    // Predefined arena search waypoints sized cleanly inside the 1.83m (6x6x6ft) containment net
+    search_waypoints_.push_back({0.5,   0.0,  1.0, false, 0.0});
+    search_waypoints_.push_back({1.55, -0.80, 1.0, false, 0.0});
+    search_waypoints_.push_back({1.55,  0.80, 1.0, false, 0.0});
+    search_waypoints_.push_back({1.55,  0.0,  1.0, false, 0.0});
 }
 
 void NegativeSurveyTracker::reset() {
